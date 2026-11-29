@@ -2410,7 +2410,7 @@ end
     n > k.lookback || return nothing
     r = gainlossvalue(Val(:rsi), gl::Tuple{T,T})
     sr = gainlossvalue(Val(:rsi), sgl::Tuple{T,T})
-    pr = convert(T, value(k.rank).x_percentrank) * 100
+    pr = convert(T, value(k.rank).x_percentrank::Real) * 100
     return ((r + sr + pr) / 3,)
 end
 
