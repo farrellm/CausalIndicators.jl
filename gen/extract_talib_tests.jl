@@ -24,7 +24,7 @@ using TOML
 include(joinpath(@__DIR__, "cparse.jl"))
 
 const SCALARTYPES = Set(["double", "float", "int", "long", "TA_Real", "TA_Integer",
-    "char*", "unsigned int", "short"])
+    "char", "char*", "unsigned int", "unsigned long long", "short"])
 
 function rowdict(fields::Vector{Field}, row, conds::Vector{String}, defines)
     d = Dict{String,Any}()

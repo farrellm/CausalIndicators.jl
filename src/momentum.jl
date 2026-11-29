@@ -353,13 +353,40 @@ struct MACDSpec{K,FM,SM,GM}
     unstable::Unstable
 end
 
-mutable struct MACDKernel{F,S,G}
+# The MACD line, fast minus slow: both averages first emit on the same bar, as
+# macd.c and macdext.c align them, so the one with the shorter lookback starts
+# that much later. STC reads it too.
+mutable struct MACDLineKernel{F,S}
     const fast::F
     const slow::S
-    const signal::G
     const fastoffset::Int
     const slowoffset::Int
     n::Int
+end
+
+function MACDLineKernel(f, sl)
+    L = max(lookback(f), lookback(sl))
+    return MACDLineKernel(f, sl, L - lookback(f), L - lookback(sl), 0)
+end
+function CausalFrames.fresh!(k::MACDLineKernel)
+    fresh!(k.fast)
+    fresh!(k.slow)
+    k.n = 0
+    return k
+end
+
+# The line after folding `x`, `missing` until both averages emit.
+@inline function step!(k::MACDLineKernel, x::Real)
+    n = k.n += 1
+    vf = n > k.fastoffset ? step!(k.fast, x) : missing
+    vs = n > k.slowoffset ? step!(k.slow, x) : missing
+    (ismissing(vf) || ismissing(vs)) && return missing
+    return vf - vs
+end
+
+mutable struct MACDKernel{L,G}
+    const line::L
+    const signal::G
 end
 
 macdkernels(::Val{:macd}, s, T) =
@@ -375,25 +402,13 @@ macdkernels(::Val{:macdext}, s::MACDSpec{K,FM,SM,GM}, T) where {K,FM,SM,GM} =
 
 function barkernel(s::MACDSpec{K}, ::Type{T}) where {K,T}
     f, sl, g = macdkernels(Val(K), s, T)
-    # Both averages first emit on the same bar, as macd.c and macdext.c align
-    # them: the one with the shorter lookback starts that much later.
-    L = max(lookback(f), lookback(sl))
-    return MACDKernel(f, sl, g, L - lookback(f), L - lookback(sl), 0)
+    return MACDKernel(MACDLineKernel(f, sl), g)
 end
-function CausalFrames.fresh!(k::MACDKernel)
-    fresh!(k.fast)
-    fresh!(k.slow)
-    fresh!(k.signal)
-    k.n = 0
-    return k
-end
+CausalFrames.fresh!(k::MACDKernel) = (fresh!(k.line); fresh!(k.signal); k)
 
 @inline function barstep!(k::MACDKernel, x)
-    n = k.n += 1
-    vf = n > k.fastoffset ? step!(k.fast, x) : missing
-    vs = n > k.slowoffset ? step!(k.slow, x) : missing
-    (ismissing(vf) || ismissing(vs)) && return nothing
-    m = vf - vs
+    m = step!(k.line, x)
+    ismissing(m) && return nothing
     sig = step!(k.signal, m)
     ismissing(sig) && return nothing
     return (m, sig, m - sig)
@@ -2199,4 +2214,920 @@ function ctivalue(n, s, a, v)
     spxy = a - s * ((n - 1) / 2)
     ssx > 0 && ssx * ssy > 0 || return zero(spxy / ssy)
     return clamp(-spxy / sqrt(ssx * ssy), -1, 1)
+end
+
+# ---------------------------------------------------------------------------
+# TA-Lib 0.8.3's momentum and oscillator additions (S12). IBS is a bar-local
+# dependent over `Last`; the rest are `BarIndicator`s over kernels that embed
+# CausalFrames windows through `CausalFrames.barwindow` and the recursive
+# kernels above.
+
+"""
+    IBS(; high = :high, low = :low, close = :close) -> Summarizer
+
+TA-Lib's `IBS`, the internal bar strength `(close − low)/(high − low)`, in
+`:ibs`: 0 at the bar's low, 1 at its high. A bar with no range (or an inverted
+one, `high < low`) gives 0.5, and the output is not clamped. It is a dependent
+over `Last` (Group tier), bar-local under any window, with lookback 0.
+
+TA-Lib: `ta_codegen/input/ibs/ibs.yaml`, `ibs.md`.
+"""
+struct IBS{H,L,C} <: GroupSummarizer end
+IBS(; high::ColumnSpec = :high, low::ColumnSpec = :low, close::ColumnSpec = :close) =
+    withterms(IBS{colname(high),colname(low),colname(close)}(), high, low, close)
+
+CausalFrames.dependencies(::IBS{H,L,C}) where {H,L,C} = (Last(H), Last(L), Last(C))
+CausalFrames.emptyvalue(::IBS) = (; ibs = missing)
+CausalFrames.fresh(::IBS{H,L,C}, ::NamedTuple) where {H,L,C} =
+    derivedvalue(:ibs, map(lastname, (H, L, C)), lifted(ibsvalue))
+
+# ta_IBS.c: an exact test, spelled `<=` so a NaN range keeps the quotient's NaN.
+function ibsvalue(h, l, c)
+    r = h - l
+    v = (c - l) / r
+    return r <= 0 ? oftype(v, 0.5) : v
+end
+
+# CHOP and CHOPTR: Dreiss's choppiness index, the true range summed over the
+# window against the height of the box the window spans: the highest high and
+# lowest low (`:chop`), or the highest true high and lowest true low
+# (`:choptr`).
+struct ChopSpec{K}
+    period::Int
+end
+
+mutable struct ChopKernel{K,T,X,S}
+    const period::Int
+    const logperiod::T
+    n::Int
+    prevclose::T
+    nullrun::Int
+    const box::X
+    const trsum::S
+end
+
+function barkernel(s::ChopSpec{K}, ::Type{T}) where {K,T}
+    x = extremeswindow(s.period, T)
+    w = CausalFrames.barwindow(Sum(:x), s.period, (x = T,))
+    return ChopKernel{K,T,typeof(x),typeof(w)}(s.period, log10(T(s.period)), 0, zero(T),
+        0, x, w)
+end
+function CausalFrames.fresh!(k::ChopKernel{K,T}) where {K,T}
+    k.n = 0
+    k.prevclose = zero(T)
+    k.nullrun = 0
+    fresh!(k.box)
+    fresh!(k.trsum)
+    return k
+end
+
+@inline function barstep!(k::ChopKernel{K,T}, h::T, l::T, c::T) where {K,T}
+    pc = k.prevclose
+    k.prevclose = c
+    n = k.n += 1
+    # CHOP's box is the window's own highs and lows, from the first bar;
+    # CHOPTR's spans the true highs and lows, which read the previous close.
+    K === :chop && update!(k.box, (high = h, low = l))
+    n == 1 && return nothing
+    th, tl = max(h, pc), min(l, pc)
+    K === :choptr && update!(k.box, (high = th, low = tl))
+    tr = th - tl
+    update!(k.trsum, (x = tr,))
+    k.nullrun = tr == 0 ? min(k.nullrun + 1, k.period) : 0
+    n > k.period || return nothing
+    hi, lo = value(k.box).extremes::Tuple{T,T}
+    # A window of null true ranges sums to exactly zero, as ta_CHOP.c's
+    # re-summed window does, whatever round-off the sliding sum holds.
+    s = k.nullrun >= k.period ? zero(T) : value(k.trsum).x_sum::T
+    return (chopvalue(Val(K), s, hi - lo, k.logperiod),)
+end
+
+# Exact tests, spelled `<=` so that a NaN reaches the log rather than reading as
+# 100. CHOPTR's box encloses every true range, so its sum alone is tested.
+chopvalue(::Val{:chop}, s, box, lp) =
+    box <= 0 || s <= 0 ? oftype(s, 100) : 100 * (log10(s / box) / lp)
+chopvalue(::Val{:choptr}, s, box, lp) =
+    s <= 0 ? oftype(s, 100) : 100 * (log10(s / box) / lp)
+
+const CHOP_DOC = """
+The true range `max(high, prev close) − min(low, prev close)` is summed over
+the last `period` bars, and the index is `100·log10(sum/box)/log10(period)`:
+0 for a straight run and 100 for bars that each fill the box. A window with no
+box height or no true range gives 100. The lookback is `period`, since the
+first true range reads the bar before the window. The sum is a CausalFrames
+`Sum` and the box CausalFrames `Max` and `Min`, under `CausalFrames.barwindow`.
+"""
+
+"""
+    CHOP(; high = :high, low = :low, close = :close, period = 14, name = :chop)
+
+TA-Lib's `CHOP`, Dreiss's choppiness index, in `:chop`. The box is the
+window's highest high minus its lowest low, so a gap into the window can take
+the index above 100.
+
+$CHOP_DOC
+$PRICEBAR_DOC
+$DAILY_DOC
+TA-Lib: `ta_codegen/input/chop/chop.yaml`, `chop.md`.
+"""
+function CHOP(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, period::Integer = 14, name::Symbol = :chop)
+    checkrange("CHOP", "period", period, 2, 100_000)
+    return barindicator(ChopSpec{:chop}(period), (name,), high, low, close)
+end
+
+"""
+    CHOPTR(; high = :high, low = :low, close = :close, period = 14, name = :choptr)
+
+TA-Lib's `CHOPTR`, the choppiness index with Dreiss's 1993 true-range box, in
+`:choptr`. The box spans the window's highest true high `max(high, prev close)`
+and lowest true low `min(low, prev close)`, so it encloses every true range.
+
+$CHOP_DOC
+$PRICEBAR_DOC
+$DAILY_DOC
+TA-Lib: `ta_codegen/input/choptr/choptr.yaml`, `choptr.md`.
+"""
+function CHOPTR(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, period::Integer = 14, name::Symbol = :choptr)
+    checkrange("CHOPTR", "period", period, 2, 100_000)
+    return barindicator(ChopSpec{:choptr}(period), (name,), high, low, close)
+end
+
+# ConnorsRSI: the mean of an RSI of the price, an RSI of its up/down streak and
+# the percent rank of its one-bar return.
+struct ConnorsRSISpec
+    period::Int
+    streakperiod::Int
+    rankperiod::Int
+    unstable::Unstable
+end
+
+mutable struct ConnorsRSIKernel{T,G,R}
+    const rsi::G
+    const streakrsi::G
+    const rank::R
+    const lookback::Int
+    n::Int
+    prev::T
+    streak::T
+end
+
+function barkernel(s::ConnorsRSISpec, ::Type{T}) where {T}
+    g = GainLossKernel(T, s.period)
+    sg = GainLossKernel(T, s.streakperiod)
+    r = CausalFrames.barwindow(PercentRank(:x), s.rankperiod + 1, (x = T,))
+    # ta_CRSI.c's lookback: each RSI leg's, with its own unstable count, and the
+    # rank of the one-bar return.
+    lb = max(s.period + unstablecount(s.unstable, autoratio, s.period),
+        s.streakperiod + unstablecount(s.unstable, autoratio, s.streakperiod) + 1,
+        s.rankperiod + 1)
+    return ConnorsRSIKernel{T,typeof(g),typeof(r)}(g, sg, r, lb, 0, zero(T), zero(T))
+end
+function CausalFrames.fresh!(k::ConnorsRSIKernel{T}) where {T}
+    fresh!(k.rsi)
+    fresh!(k.streakrsi)
+    fresh!(k.rank)
+    k.n = 0
+    k.prev = k.streak = zero(T)
+    return k
+end
+
+# Both RSI legs start on the first bar, the streak's one bar later (the streak
+# is a change), as ta_CRSI.c anchors them, so the leg with the shorter lookback
+# warms up over the spare bars.
+@inline function barstep!(k::ConnorsRSIKernel{T}, x::T) where {T}
+    gl = step!(k.rsi, x)
+    n = k.n += 1
+    p = k.prev
+    k.prev = x
+    n == 1 && return nothing
+    s = k.streak
+    k.streak =
+        x > p ? (s > 0 ? s + 1 : one(T)) : x < p ? (s < 0 ? s - 1 : -one(T)) : zero(T)
+    sgl = step!(k.streakrsi, k.streak)
+    update!(k.rank, (x = p != 0 ? (x - p) / p : zero(T),))
+    n > k.lookback || return nothing
+    r = gainlossvalue(Val(:rsi), gl::Tuple{T,T})
+    sr = gainlossvalue(Val(:rsi), sgl::Tuple{T,T})
+    pr = convert(T, value(k.rank).x_percentrank) * 100
+    return ((r + sr + pr) / 3,)
+end
+
+"""
+    ConnorsRSI(column::ColumnSpec; period = 3, streakperiod = 2, rankperiod = 100,
+               unstable = 0, name = :crsi)
+
+TA-Lib's `CRSI`, Connors' RSI, in `:{column}_crsi`: the mean of three
+oscillators on a 0–100 scale,
+
+- the `period` [`RSI`](@ref) of `column`,
+- the `streakperiod` RSI of the up/down streak, the signed count of
+  consecutive rising (positive) or falling (negative) bars, 0 on an unchanged
+  bar,
+- the percent rank of the one-bar return `(x − prev)/prev` (0 where `prev` is
+  0) among the `rankperiod` returns before it, as [`PercentRank100`](@ref).
+
+Both RSIs start at the first bar, as TA-Lib anchors them. The lookback is the
+longest of `period`, `streakperiod + 1` and `rankperiod + 1`, each RSI term
+plus its unstable period. `unstable` is RSI's unstable period, which both RSIs
+inherit and which only delays the output. The rank reads a CausalFrames
+`PercentRank` under `CausalFrames.barwindow`.
+
+$PLAIN_DOC$SKIP_DOC
+
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/crsi/crsi.yaml`, `crsi.md`.
+"""
+function ConnorsRSI(column::ColumnSpec; period::Integer = 3, streakperiod::Integer = 2,
+    rankperiod::Integer = 100, unstable::UnstableArg = 0, name::Symbol = :crsi)
+    checkrange("ConnorsRSI", "period", period, 2, 100_000)
+    checkrange("ConnorsRSI", "streakperiod", streakperiod, 2, 100_000)
+    checkrange("ConnorsRSI", "rankperiod", rankperiod, 2, 10_000)
+    s = ConnorsRSISpec(period, streakperiod, rankperiod, checkunstable(unstable))
+    return barindicator(s, (outname(colname(column), name),), column)
+end
+
+# DOSC: Brown's derivative oscillator, a doubly EMA-smoothed RSI less its SMA.
+struct DOSCSpec
+    period::Int
+    firstperiod::Int
+    secondperiod::Int
+    signalperiod::Int
+    unstable::Unstable
+end
+
+mutable struct DOSCKernel{G,E1,E2,S}
+    const gainloss::G
+    const unstable::Int
+    const ema1::E1
+    const ema2::E2
+    const signal::S
+end
+
+function barkernel(s::DOSCSpec, ::Type{T}) where {T}
+    g = GainLossKernel(T, s.period)
+    e1 = MAKernel(T, :ema, s.firstperiod; s.unstable, identity = false)
+    e2 = MAKernel(T, :ema, s.secondperiod; s.unstable, identity = false)
+    sig = SMAKernel(T, s.signalperiod)
+    u = unstablecount(s.unstable, autoratio, s.period)
+    return DOSCKernel(g, u, e1, e2, sig)
+end
+CausalFrames.fresh!(k::DOSCKernel) =
+    (fresh!(k.gainloss); fresh!(k.ema1); fresh!(k.ema2); fresh!(k.signal); k)
+
+# Each stage passes its unstable bars before it feeds the next, as ta_DOSC.c's
+# stage boundaries are its callees' lookbacks.
+@inline function barstep!(k::DOSCKernel, x::T) where {T}
+    gl = step!(k.gainloss, x)
+    nseen(k.gainloss) > lookback(k.gainloss) + k.unstable || return nothing
+    e1 = step!(k.ema1, gainlossvalue(Val(:rsi), gl::Tuple{T,T}))
+    ismissing(e1) && return nothing
+    e2 = step!(k.ema2, e1)
+    ismissing(e2) && return nothing
+    sig = step!(k.signal, e2)
+    ismissing(sig) && return nothing
+    return (e2 - sig,)
+end
+
+"""
+    DOSC(column::ColumnSpec; period = 14, firstperiod = 5, secondperiod = 3,
+         signalperiod = 9, unstable = 0, name = :dosc)
+
+TA-Lib's `DOSC`, Brown's derivative oscillator, in `:{column}_dosc`: the
+`period` [`RSI`](@ref) of `column`, smoothed by a `firstperiod` EMA and then a
+`secondperiod` EMA, less the `signalperiod` SMA of that double smoothing.
+Each EMA is seeded as TA-Lib's EMA is, on what the stage before it emits. The
+lookback is `period + (firstperiod − 1) + (secondperiod − 1) + (signalperiod −
+1)`. `unstable` is RSI's and EMA's unstable period, which each stage passes
+before feeding the next, so it changes the values as well as delaying them.
+
+$PLAIN_DOC$SKIP_DOC
+
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/dosc/dosc.yaml`, `dosc.md`.
+"""
+function DOSC(column::ColumnSpec; period::Integer = 14, firstperiod::Integer = 5,
+    secondperiod::Integer = 3, signalperiod::Integer = 9, unstable::UnstableArg = 0,
+    name::Symbol = :dosc)
+    checkrange("DOSC", "period", period, 2, 100_000)
+    checkrange("DOSC", "firstperiod", firstperiod, 2, 100_000)
+    checkrange("DOSC", "secondperiod", secondperiod, 2, 100_000)
+    checkrange("DOSC", "signalperiod", signalperiod, 2, 100_000)
+    s = DOSCSpec(period, firstperiod, secondperiod, signalperiod, checkunstable(unstable))
+    return barindicator(s, (outname(colname(column), name),), column)
+end
+
+# FISHER: Ehlers' Fisher transform of the midpoint's position in its channel.
+struct FisherSpec
+    period::Int
+    unstable::Unstable
+end
+
+mutable struct FisherKernel{T,X}
+    const period::Int
+    const unstable::Int
+    const channel::X
+    n::Int
+    smoothed::T
+    prevfish::T
+end
+
+# TA-Lib's rule for FISHER's own id: the smoothing's 0.67 pole, 2.5 bars an
+# e-fold, with 6 more e-folds for the transform's slope at the limit.
+autofisher(a) = (5 * (a.K + 6) + 1) ÷ 2
+
+function barkernel(s::FisherSpec, ::Type{T}) where {T}
+    x = extremeswindow(s.period, T)
+    u = unstablecount(s.unstable, autofisher)
+    return FisherKernel{T,typeof(x)}(s.period, u, x, 0, zero(T), zero(T))
+end
+function CausalFrames.fresh!(k::FisherKernel{T}) where {T}
+    fresh!(k.channel)
+    k.n = 0
+    k.smoothed = k.prevfish = zero(T)
+    return k
+end
+
+# ta_FISHER.c, Ehlers' listing: both recursions start from zero on the first
+# full channel, and the unstable period delays only the output.
+@inline function barstep!(k::FisherKernel{T}, h::T, l::T) where {T}
+    p = (h + l) / 2
+    update!(k.channel, (high = p, low = p))
+    n = k.n += 1
+    n < k.period && return nothing
+    hi, lo = value(k.channel).extremes::Tuple{T,T}
+    r = hi - lo
+    ratio = iszeroscaled(r, abs(hi) + abs(lo)) ? T(0.5) : (p - lo) / r
+    s = 0.33 * 2.0 * (ratio - 0.5) + 0.67 * k.smoothed
+    s > 0.99 && (s = T(0.999))
+    s < -0.99 && (s = T(-0.999))
+    k.smoothed = s
+    trigger = k.prevfish
+    fish = 0.5 * log((1 + s) / (1 - s)) + 0.5 * trigger
+    k.prevfish = fish
+    n > k.period - 1 + k.unstable || return nothing
+    return (fish, trigger)
+end
+
+"""
+    FisherTransform(; high = :high, low = :low, period = 10, unstable = 0,
+                    name = :fisher)
+
+TA-Lib's `FISHER`, Ehlers' Fisher transform, in `:fisher_fisher` and
+`:fisher_trigger`. The midpoint `(high + low)/2` is located in its `period`-bar
+channel as `r` in [0, 1] (0.5 where TA-Lib finds the channel flat), then
+
+    v      = 0.66·(r − 0.5) + 0.67·v[prev], limited to ±0.999 beyond ±0.99
+    fisher = 0.5·ln((1 + v)/(1 − v)) + 0.5·fisher[prev]
+
+and the trigger is the previous bar's fisher. Both recursions start from 0 on
+the first full channel. The lookback is `period − 1`, and `unstable` is
+FISHER's unstable period, which only delays the output. The channel is
+CausalFrames' `Max` and `Min` under `CausalFrames.barwindow`.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/fisher/fisher.yaml`, `fisher.md`.
+"""
+function FisherTransform(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    period::Integer = 10, unstable::UnstableArg = 0, name::Symbol = :fisher)
+    checkrange("FisherTransform", "period", period, 2, 100_000)
+    s = FisherSpec(period, checkunstable(unstable))
+    return barindicator(s, outnames(nothing, name, (:fisher, :trigger)), high, low)
+end
+
+# KST and KSTEXT: Pring's Know Sure Thing, four smoothed ROCs weighted 1 to 4,
+# and a signal average of it. `RM` and `SM` are the leg and signal MA types.
+struct KSTSpec{RM,SM}
+    rocperiods::NTuple{4,Int}
+    maperiods::NTuple{4,Int}
+    signalperiod::Int
+    unstable::Unstable
+end
+
+mutable struct KSTKernel{L,M,S}
+    const lags::L
+    const mas::M
+    const starts::NTuple{4,Int}
+    const signal::S
+    n::Int
+end
+
+function barkernel(s::KSTSpec{RM,SM}, ::Type{T}) where {RM,SM,T}
+    lags = map(p -> lagged(p + 1, T), s.rocperiods)
+    mas = map(p -> MAKernel(T, RM, p; s.unstable), s.maperiods)
+    # ta_KSTEXT.c starts each leg's average where it first emits on the bar the
+    # signal consumes first, the longest leg's: the recursive types depend on
+    # that start.
+    legmax = maximum(map((x, m) -> x + lookback(m), s.rocperiods, mas))
+    starts = map(m -> legmax - lookback(m), mas)
+    sig = MAKernel(T, SM, s.signalperiod; s.unstable)
+    return KSTKernel(lags, mas, starts, sig, 0)
+end
+function CausalFrames.fresh!(k::KSTKernel)
+    foreach(fresh!, k.lags)
+    foreach(fresh!, k.mas)
+    fresh!(k.signal)
+    k.n = 0
+    return k
+end
+
+@inline function kstleg!(lag, ma, start, i, x::T) where {T}
+    update!(lag, (x = x,))
+    i >= start || return missing
+    return step!(ma, rocvalue(value(lag).x_first::T, x))
+end
+
+@inline function barstep!(k::KSTKernel, x::T) where {T}
+    i = k.n
+    k.n += 1
+    l, m, st = k.lags, k.mas, k.starts
+    r1 = kstleg!(l[1], m[1], st[1], i, x)
+    r2 = kstleg!(l[2], m[2], st[2], i, x)
+    r3 = kstleg!(l[3], m[3], st[3], i, x)
+    r4 = kstleg!(l[4], m[4], st[4], i, x)
+    (ismissing(r1) || ismissing(r2) || ismissing(r3) || ismissing(r4)) && return nothing
+    kst = r1 + 2 * r2 + 3 * r3 + 4 * r4
+    sig = step!(k.signal, kst)
+    ismissing(sig) && return nothing
+    return (kst, sig)
+end
+
+const KST_DOC = """
+Each leg `k` is the rate of change `(x/x[t − rock] − 1)·100` (0 where the
+earlier price is 0) smoothed over `mak` bars, and the line is
+`leg1 + 2·leg2 + 3·leg3 + 4·leg4`, the weights going with the leg's position.
+The signal averages the line over `signalperiod` bars, and both outputs start
+together, with the signal. The input is assumed positive. `name` replaces the
+middle of the output names.
+"""
+
+"""
+    KST(column::ColumnSpec; roc1period = 10, roc2period = 15, roc3period = 20,
+        roc4period = 30, sma1period = 10, sma2period = 10, sma3period = 10,
+        sma4period = 15, signalperiod = 9, name = :kst)
+
+TA-Lib's `KST`, Pring's Know Sure Thing, in `:{column}_kst_kst` and
+`:{column}_kst_signal`, with every average simple. The lookback is the longest
+`rock + smak − 1` plus `signalperiod − 1`.
+
+$KST_DOC
+The averages are CausalFrames `Mean`s and the earlier prices `First`s, under
+`CausalFrames.barwindow`.
+
+$PLAIN_DOC$SKIP_DOC
+
+$DAILY_DOC
+TA-Lib: `ta_codegen/input/kst/kst.yaml`, `kst.md`.
+"""
+function KST(column::ColumnSpec; roc1period::Integer = 10, roc2period::Integer = 15,
+    roc3period::Integer = 20, roc4period::Integer = 30, sma1period::Integer = 10,
+    sma2period::Integer = 10, sma3period::Integer = 10, sma4period::Integer = 15,
+    signalperiod::Integer = 9, name::Symbol = :kst)
+    rocs = (roc1period, roc2period, roc3period, roc4period)
+    smas = (sma1period, sma2period, sma3period, sma4period)
+    foreach(i -> checkrange("KST", "roc$(i)period", rocs[i], 1, 100_000), 1:4)
+    foreach(i -> checkrange("KST", "sma$(i)period", smas[i], 1, 100_000), 1:4)
+    checkrange("KST", "signalperiod", signalperiod, 1, 100_000)
+    s = KSTSpec{:sma,:sma}(Int.(rocs), Int.(smas), signalperiod, 0)
+    return barindicator(s, outnames(colname(column), name, (:kst, :signal)), column)
+end
+
+"""
+    KSTExt(column::ColumnSpec; roc1period = 10, roc2period = 15, roc3period = 20,
+           roc4period = 30, ma1period = 10, ma2period = 10, ma3period = 10,
+           ma4period = 15, signalperiod = 9, rocmatype = :sma,
+           signalmatype = :sma, unstable = 0, name = :kstext)
+
+TA-Lib's `KSTEXT`, [`KST`](@ref) with any moving-average types, in
+`:{column}_kstext_kst` and `:{column}_kstext_signal`. `rocmatype` smooths the
+four legs and `signalmatype` the signal; each is a `matype` symbol as for
+[`MA`](@ref), with `MA`'s rules, period-1 copy included. Each leg's average
+starts where TA-Lib starts it, so that all four first emit on the same bar.
+The lookback is the longest `rock` plus its average's lookback, plus the
+signal's. `unstable` is the unstable period of each average whose type has
+one. With both types `:sma` it is `KST`.
+
+$KST_DOC
+$PLAIN_DOC$SKIP_DOC
+
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/kstext/kstext.yaml`, `kstext.md`.
+"""
+function KSTExt(column::ColumnSpec; roc1period::Integer = 10, roc2period::Integer = 15,
+    roc3period::Integer = 20, roc4period::Integer = 30, ma1period::Integer = 10,
+    ma2period::Integer = 10, ma3period::Integer = 10, ma4period::Integer = 15,
+    signalperiod::Integer = 9, rocmatype::Symbol = :sma, signalmatype::Symbol = :sma,
+    unstable::UnstableArg = 0, name::Symbol = :kstext)
+    rocs = (roc1period, roc2period, roc3period, roc4period)
+    mas = (ma1period, ma2period, ma3period, ma4period)
+    foreach(i -> checkrange("KSTExt", "roc$(i)period", rocs[i], 1, 100_000), 1:4)
+    foreach(i -> checkrange("KSTExt", "ma$(i)period", mas[i], 1, 100_000), 1:4)
+    checkrange("KSTExt", "signalperiod", signalperiod, 1, 100_000)
+    checkmatype("KSTExt", "rocmatype", rocmatype)
+    checkmatype("KSTExt", "signalmatype", signalmatype)
+    s = KSTSpec{rocmatype,signalmatype}(Int.(rocs), Int.(mas), signalperiod,
+        checkunstable(unstable))
+    return barindicator(s, outnames(colname(column), name, (:kst, :signal)), column)
+end
+
+# PSO: Leibfarth's premier stochastic oscillator, %K recentred, smoothed twice
+# and squashed.
+struct PSOSpec
+    fastkperiod::Int
+    emaperiod::Int
+    unstable::Unstable
+end
+
+mutable struct PSOKernel{X,E}
+    const period::Int
+    n::Int
+    const channel::X
+    const ema1::E
+    const ema2::E
+end
+
+function barkernel(s::PSOSpec, ::Type{T}) where {T}
+    x = extremeswindow(s.fastkperiod, T)
+    e = MAKernel(T, :ema, s.emaperiod; s.unstable, identity = false)
+    return PSOKernel(s.fastkperiod, 0, x, e, fresh(e))
+end
+CausalFrames.fresh!(k::PSOKernel) =
+    (k.n = 0; fresh!(k.channel); fresh!(k.ema1); fresh!(k.ema2); k)
+
+@inline function barstep!(k::PSOKernel, h::T, l::T, c::T) where {T}
+    update!(k.channel, (high = h, low = l))
+    (k.n += 1) < k.period && return nothing
+    hi, lo = value(k.channel).extremes::Tuple{T,T}
+    # stochf.c's %K and its flatness test, but a flat window reads the midpoint
+    # 50 (ta_PSO.c).
+    fk = iszeroscaled(hi - lo, abs(hi) + abs(lo)) ? T(50) : ((c - lo) / (hi - lo)) * 100
+    e1 = step!(k.ema1, 0.1 * (fk - 50))
+    ismissing(e1) && return nothing
+    e2 = step!(k.ema2, e1)
+    ismissing(e2) && return nothing
+    return (tanh(0.5 * e2),)
+end
+
+"""
+    PSO(; high = :high, low = :low, close = :close, fastkperiod = 8, emaperiod = 5,
+        unstable = 0, name = :pso)
+
+TA-Lib's `PSO`, Leibfarth's premier stochastic oscillator, in `:pso`: the
+stochastic %K over `fastkperiod` bars (50 where TA-Lib finds the range flat),
+recentred as `0.1·(%K − 50)`, smoothed by two `emaperiod` EMAs in turn, and
+squashed to (−1, 1) as `tanh(ss/2)`, the published `(eˢˢ − 1)/(eˢˢ + 1)`.
+The lookback is `(fastkperiod − 1) + 2(emaperiod − 1)`. `unstable` is EMA's
+unstable period, which each pass clears before feeding the next. The range is
+CausalFrames' `Max` and `Min` under `CausalFrames.barwindow`.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/pso/pso.yaml`, `pso.md`.
+"""
+function PSO(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, fastkperiod::Integer = 8, emaperiod::Integer = 5,
+    unstable::UnstableArg = 0, name::Symbol = :pso)
+    checkrange("PSO", "fastkperiod", fastkperiod, 1, 100_000)
+    checkrange("PSO", "emaperiod", emaperiod, 1, 100_000)
+    s = PSOSpec(fastkperiod, emaperiod, checkunstable(unstable))
+    return barindicator(s, (name,), high, low, close)
+end
+
+# STC: Schaff's trend cycle, two stochastic-and-smooth passes over the MACD line.
+struct STCSpec
+    fastperiod::Int
+    slowperiod::Int
+    cycleperiod::Int
+    unstable::Unstable
+end
+
+mutable struct STCKernel{T,M,X}
+    const line::M
+    const cycle::Int
+    const lookback::Int
+    const linewindow::X
+    const pfwindow::X
+    n::Int
+    nline::Int
+    npf::Int
+    frac1::T
+    frac2::T
+    pf::T
+    pff::T
+end
+
+# TA-Lib's rule for STC's own id: the two 0.5 smoothers, and the MACD line's
+# slow pole.
+autostc(a, slow) = (5 * a.K + 1) ÷ 2 + 3 * (slow + 1)
+
+function barkernel(s::STCSpec, ::Type{T}) where {T}
+    f = MAKernel(T, :ema, s.fastperiod; s.unstable, identity = false)
+    sl = MAKernel(T, :ema, s.slowperiod; s.unstable, identity = false)
+    line = MACDLineKernel(f, sl)
+    lb =
+        lookback(sl) + 2 * (s.cycleperiod - 1) +
+        unstablecount(s.unstable, autostc, s.slowperiod)
+    x = extremeswindow(s.cycleperiod, T)
+    z = zero(T)
+    return STCKernel{T,typeof(line),typeof(x)}(line, s.cycleperiod, lb, x, fresh(x),
+        0, 0, 0, z, z, z, z)
+end
+function CausalFrames.fresh!(k::STCKernel{T}) where {T}
+    fresh!(k.line)
+    fresh!(k.linewindow)
+    fresh!(k.pfwindow)
+    k.n = k.nline = k.npf = 0
+    k.frac1 = k.frac2 = k.pf = k.pff = zero(T)
+    return k
+end
+
+# A zero range holds the previous fraction (0 before any); the test is exact.
+@inline function stcfrac(w, v::T, prev::T) where {T}
+    update!(w, (high = v, low = v))
+    hi, lo = value(w).extremes::Tuple{T,T}
+    r = hi - lo
+    return r > 0 ? ((v - lo) / r) * 100 : prev
+end
+
+# Schaff's 0.5 smoother `s + 0.5·(f − s)`, fused as TA-Lib's build fuses it:
+# halving toward 0 through the subnormals, the unfused step rounds differently.
+@inline halfstep(s, f) = fma(oftype(s, 0.5), f - s, s)
+
+# ta_STC.c: each stage starts once its window is full, each smoother is seeded
+# on its first input, and STC's unstable period delays only the output.
+@inline function barstep!(k::STCKernel{T}, x::T) where {T}
+    n = k.n += 1
+    line = step!(k.line, x)
+    ismissing(line) && return nothing
+    c = k.cycle
+    (k.nline += 1) < c && (update!(k.linewindow, (high = line, low = line)); return nothing)
+    k.frac1 = stcfrac(k.linewindow, line, k.frac1)
+    k.pf = k.npf == 0 ? k.frac1 : halfstep(k.pf, k.frac1)
+    (k.npf += 1) < c && (update!(k.pfwindow, (high = k.pf, low = k.pf)); return nothing)
+    k.frac2 = stcfrac(k.pfwindow, k.pf, k.frac2)
+    k.pff = k.npf == c ? k.frac2 : halfstep(k.pff, k.frac2)
+    n > k.lookback || return nothing
+    return (k.pff,)
+end
+
+"""
+    STC(column::ColumnSpec; fastperiod = 23, slowperiod = 50, cycleperiod = 10,
+        unstable = 0, name = :stc)
+
+TA-Lib's `STC`, Schaff's trend cycle, in `:{column}_stc`. The MACD line (the
+`fastperiod` EMA less the `slowperiod` one, aligned as [`MACD`](@ref) aligns
+them) is located in its `cycleperiod`-bar range as a percentage, smoothed by
+`pf += 0.5·(frac − pf)`, and the smoothed value is located and smoothed the
+same way again. A zero range keeps the previous percentage (0 before any), and
+each smoother starts on its first input. TA-Lib swaps the periods if
+`slowperiod < fastperiod`. The lookback is `slowperiod − 1 + 2(cycleperiod −
+1)`. `unstable` is EMA's unstable period, which the line's averages pass
+before it starts, and also STC's own, which only delays the output. The ranges
+are CausalFrames' `Max` and `Min` under `CausalFrames.barwindow`.
+
+$PLAIN_DOC$SKIP_DOC
+
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/stc/stc.yaml`, `stc.md`.
+"""
+function STC(column::ColumnSpec; fastperiod::Integer = 23, slowperiod::Integer = 50,
+    cycleperiod::Integer = 10, unstable::UnstableArg = 0, name::Symbol = :stc)
+    checkrange("STC", "fastperiod", fastperiod, 2, 100_000)
+    checkrange("STC", "slowperiod", slowperiod, 2, 100_000)
+    checkrange("STC", "cycleperiod", cycleperiod, 2, 100_000)
+    fast, slow = minmax(fastperiod, slowperiod)
+    s = STCSpec(fast, slow, cycleperiod, checkunstable(unstable))
+    return barindicator(s, (outname(colname(column), name),), column)
+end
+
+# WAVETREND: LazyBear's WaveTrend, an exponential CCI of the typical price,
+# smoothed, and its SMA.
+struct WaveTrendSpec
+    channelperiod::Int
+    averageperiod::Int
+    signalperiod::Int
+    unstable::Unstable
+end
+
+mutable struct WaveTrendKernel{T,E,D,W,S}
+    const channelperiod::Int
+    const esaunstable::Int
+    const esa::E
+    const d::D
+    const wt1::W
+    const signal::S
+    n::Int
+    prevap::T
+    prevesa::T
+end
+
+function barkernel(s::WaveTrendSpec, ::Type{T}) where {T}
+    esa = EMAKernel(T, s.channelperiod)
+    u = unstablecount(s.unstable, autoema, s.channelperiod)
+    d = MAKernel(T, :ema, s.channelperiod; s.unstable, identity = false)
+    w = MAKernel(T, :ema, s.averageperiod; s.unstable, identity = false)
+    sig = SMAKernel(T, s.signalperiod)
+    return WaveTrendKernel(s.channelperiod, u, esa, d, w, sig, 0, zero(T), zero(T))
+end
+function CausalFrames.fresh!(k::WaveTrendKernel{T}) where {T}
+    fresh!(k.esa)
+    fresh!(k.d)
+    fresh!(k.wt1)
+    fresh!(k.signal)
+    k.n = 0
+    k.prevap = k.prevesa = zero(T)
+    return k
+end
+
+@inline function barstep!(k::WaveTrendKernel{T}, h::T, l::T, c::T) where {T}
+    ap = (h + l + c) / 3
+    n = k.n += 1
+    e = step!(k.esa, ap)
+    pap, pesa = k.prevap, k.prevesa
+    k.prevap = ap
+    ismissing(e) && return nothing
+    esa = e::T
+    k.prevesa = esa
+    emitted(k.esa, k.esaunstable) || return nothing
+    # ta_WAVETREND.c's fixpoint test: once the average no longer moves on a
+    # repeated price, the distance it is frozen at is rounding, not distance.
+    num = n > k.channelperiod && ap == pap && esa == pesa ? zero(T) : ap - esa
+    d = step!(k.d, abs(num))
+    ismissing(d) && return nothing
+    sd = 0.015 * d
+    ci = sd > 0 ? num / sd : zero(T)
+    w = step!(k.wt1, ci)
+    ismissing(w) && return nothing
+    sig = step!(k.signal, w)
+    ismissing(sig) && return nothing
+    return (w, sig)
+end
+
+"""
+    WaveTrend(; high = :high, low = :low, close = :close, channelperiod = 10,
+              averageperiod = 21, signalperiod = 4, unstable = 0, name = :wavetrend)
+
+TA-Lib's `WAVETREND`, LazyBear's WaveTrend oscillator, in `:wavetrend_wt1`
+and `:wavetrend_wt2`. With `ap` the typical price `(high + low + close)/3`,
+`esa` its `channelperiod` EMA and `d` the `channelperiod` EMA of `|ap − esa|`,
+the exponential CCI `ci = (ap − esa)/(0.015·d)` (0 where `0.015·d` is 0) is
+smoothed by an `averageperiod` EMA into WT1, and WT2 is WT1's `signalperiod`
+SMA. Where the price repeats and its average has stopped moving, the distance
+is taken as 0, as TA-Lib takes it, so a flat market reads 0. Each EMA is
+seeded as TA-Lib's EMA is, on what the stage before it emits. The lookback is
+`2(channelperiod − 1) + (averageperiod − 1) + (signalperiod − 1)`. `unstable`
+is EMA's unstable period, which each stage passes before feeding the next.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/wavetrend/wavetrend.yaml`, `wavetrend.md`.
+"""
+function WaveTrend(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, channelperiod::Integer = 10, averageperiod::Integer = 21,
+    signalperiod::Integer = 4, unstable::UnstableArg = 0, name::Symbol = :wavetrend)
+    checkrange("WaveTrend", "channelperiod", channelperiod, 2, 100_000)
+    checkrange("WaveTrend", "averageperiod", averageperiod, 1, 100_000)
+    checkrange("WaveTrend", "signalperiod", signalperiod, 1, 100_000)
+    s = WaveTrendSpec(channelperiod, averageperiod, signalperiod, checkunstable(unstable))
+    return barindicator(s, outnames(nothing, name, (:wt1, :wt2)), high, low, close)
+end
+
+# SQZMOM: LazyBear's squeeze momentum. The momentum is the linear regression of
+# the close's distance from the average of the Donchian midpoint and the
+# Keltner centre; the squeeze is where the Bollinger bands sit in the Keltner
+# channels at three widths.
+struct SqueezeSpec
+    bbperiod::Int
+    nbdev::Float64
+    kcperiod::Int
+    factors::NTuple{3,Float64}
+end
+
+# The window's mean and population deviation, as one tuple: an internal
+# dependent, so the deviation shares the mean's sum.
+struct MeanStd <: GroupSummarizer end
+
+CausalFrames.dependencies(::MeanStd) = (Mean(:x), Std(:x; corrected = false))
+CausalFrames.emptyvalue(::MeanStd) = (; meanstd = missing)
+CausalFrames.fresh(::MeanStd, ::NamedTuple) =
+    derivedvalue(:meanstd, (:x_mean, :x_std), tuple)
+
+mutable struct SqueezeKernel{T,B,M,R,X,L}
+    const nbdev::T
+    const factors::NTuple{3,T}
+    const lookback::Int
+    const bands::B
+    const centre::M
+    const band::R
+    const box::X
+    const momentum::L
+    n::Int
+    prevclose::T
+end
+
+function barkernel(s::SqueezeSpec, ::Type{T}) where {T}
+    b, k = s.bbperiod, s.kcperiod
+    bands = CausalFrames.barwindow(MeanStd(), b, (x = T,))
+    reg = CausalFrames.barwindow(LinearRegFit{:linearreg,:x}(), k, (x = T,))
+    lb = max(b - 1, k, 2 * (k - 1))
+    return SqueezeKernel(T(s.nbdev), map(T, s.factors), lb, bands, SMAKernel(T, k),
+        SMAKernel(T, k), extremeswindow(k, T), reg, 0, zero(T))
+end
+function CausalFrames.fresh!(k::SqueezeKernel{T}) where {T}
+    fresh!(k.bands)
+    fresh!(k.centre)
+    fresh!(k.band)
+    fresh!(k.box)
+    fresh!(k.momentum)
+    k.n = 0
+    k.prevclose = zero(T)
+    return k
+end
+
+barouttypes(::SqueezeSpec, ::Type{T}, n) where {T} = Tuple{T,Int}
+
+@inline function barstep!(k::SqueezeKernel{T}, h::T, l::T, c::T) where {T}
+    pc = k.prevclose
+    k.prevclose = c
+    n = k.n += 1
+    update!(k.bands, (x = c,))
+    update!(k.box, (high = h, low = l))
+    kcm = step!(k.centre, c)
+    n > 1 && step!(k.band, truerange(h, l, pc))
+    ismissing(kcm) && return nothing
+    hi, lo = value(k.box).extremes::Tuple{T,T}
+    update!(k.momentum, (x = c - ((hi + lo) / 2 + kcm) / 2,))
+    n > k.lookback || return nothing
+    mid, sd = value(k.bands).meanstd::Tuple{T,T}
+    mom = value(k.momentum).x_linearreg::T
+    return (mom, squeezelevel(mid, sd * k.nbdev, kcm, current(k.band)::T, k.factors))
+end
+
+# ta_SQZMOM.c's ladder: the Bollinger bands inside the Keltner channel at the
+# narrow, normal or wide factor (3, 2, 1), outside the wide one on both sides
+# (−1), or neither (0). Every comparison is strict.
+@inline function squeezelevel(mid, dev, centre, band, (wide, normal, narrow))
+    up, lo = mid + dev, mid - dev
+    inside(m) = lo > centre - m * band && up < centre + m * band
+    inside(narrow) && return 3
+    inside(normal) && return 2
+    inside(wide) && return 1
+    lo < centre - wide * band && up > centre + wide * band && return -1
+    return 0
+end
+
+"""
+    SqueezeMomentum(; high = :high, low = :low, close = :close, bbperiod = 20,
+                    nbdev = 2, kcperiod = 20, factorwide = 2, factornormal = 1.5,
+                    factornarrow = 1, name = :sqzmom)
+
+TA-Lib's `SQZMOM`, LazyBear's squeeze momentum, in `:sqzmom_momentum` and
+`:sqzmom_squeeze` (an `Int`). With `k = kcperiod`:
+
+- the momentum is the [`LinearReg`](@ref) over `k` bars of
+  `close − (midprice + kcm)/2`, where the midprice is the midpoint of the
+  `k`-bar highest high and lowest low and `kcm` the `k`-bar SMA of the close;
+- the squeeze compares the Bollinger bands (the `bbperiod` SMA of the close
+  ± `nbdev` population deviations) with Keltner channels around `kcm` at
+  ± `m` times the `k`-bar SMA of the true range: 3, 2 or 1 when both bands are
+  strictly inside the channel at `m = factornarrow`, `factornormal` or
+  `factorwide`, −1 when both are strictly outside the wide one, else 0.
+
+The factors must be ordered `factorwide ≥ factornormal ≥ factornarrow`, as
+TA-Lib requires. The lookback is the longest of `bbperiod − 1`, `k` and
+`2(k − 1)`. Every window is a CausalFrames state under
+`CausalFrames.barwindow`, the regression the `LinearReg` dependent.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+TA-Lib: `ta_codegen/input/sqzmom/sqzmom.yaml`, `sqzmom.md`.
+"""
+function SqueezeMomentum(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, bbperiod::Integer = 20, nbdev::Real = 2,
+    kcperiod::Integer = 20, factorwide::Real = 2, factornormal::Real = 1.5,
+    factornarrow::Real = 1, name::Symbol = :sqzmom)
+    checkrange("SqueezeMomentum", "bbperiod", bbperiod, 2, 100_000)
+    checkrange("SqueezeMomentum", "nbdev", nbdev, 0, Inf)
+    checkrange("SqueezeMomentum", "kcperiod", kcperiod, 2, 100_000)
+    checkrange("SqueezeMomentum", "factorwide", factorwide, 0, Inf)
+    checkrange("SqueezeMomentum", "factornormal", factornormal, 0, Inf)
+    checkrange("SqueezeMomentum", "factornarrow", factornarrow, 0, Inf)
+    factorwide >= factornormal >= factornarrow || throw(
+        ArgumentError(
+            "SqueezeMomentum factors must be ordered factorwide ≥ factornormal ≥ " *
+            "factornarrow (TA-Lib's rule), got $factorwide, $factornormal, $factornarrow",
+        ))
+    s = SqueezeSpec(bbperiod, nbdev, kcperiod,
+        Float64.((factorwide, factornormal, factornarrow)))
+    return barindicator(s, outnames(nothing, name, (:momentum, :squeeze)), high, low,
+        close)
 end

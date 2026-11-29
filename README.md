@@ -13,7 +13,8 @@ price transforms), S2 (momentum I), S3 (directional movement and volatility),
 S4 (statistics and volume), S5 (the TA-Lib 0.8 additions), S6 (the Hilbert
 cycle family and MAMA) and S7 (the candlestick patterns). The pin is TA-Lib
 0.8.3, with Auto-Stabilization (S9′), and its additions are landing in stages:
-S11 (overlap and statistics, with the `:vidya` and `:alma` MA types) is in.
+S11 (overlap and statistics, with the `:vidya` and `:alma` MA types) and S12
+(momentum and oscillators) are in.
 
 ```julia
 using CausalFrames, CausalIndicators, Dates
@@ -125,6 +126,16 @@ default or constant assumes daily bars. One example is the Hilbert family's
 | `BBW`, `PERCENTB` | `BBW(:x; nbdevup = 2, nbdevdn = 2)`, `PercentB(:x; …)` (SMA), or with `matype` and `period = 20` | `Bars(20)`, or `addsummarycolumns` with `matype` |
 | `CG` | `CG(:x)` | `Bars(10)` |
 | `CTI` | `CTI(:x)` (0 on a flat window) | `Bars(20)` |
+| `IBS` | `IBS(; high, low, close)` (0.5 on a bar with no range) | any window (bar-local) |
+| `CHOP`, `CHOPTR` | `CHOP(; period = 14)`, `CHOPTR(; period = 14)` (true-range box) | `addsummarycolumns` |
+| `CRSI` | `ConnorsRSI(:x; period = 3, streakperiod = 2, rankperiod = 100)` | `addsummarycolumns` |
+| `DOSC` | `DOSC(:x; period = 14, firstperiod = 5, secondperiod = 3, signalperiod = 9)` | `addsummarycolumns` |
+| `FISHER` | `FisherTransform(; high, low, period = 10)` (fisher, trigger) | `addsummarycolumns` |
+| `KST`, `KSTEXT` | `KST(:x; …)`, `KSTExt(:x; …, rocmatype = :sma, signalmatype = :sma)` (kst, signal) | `addsummarycolumns` |
+| `PSO` | `PSO(; fastkperiod = 8, emaperiod = 5)` | `addsummarycolumns` |
+| `STC` | `STC(:x; fastperiod = 23, slowperiod = 50, cycleperiod = 10)` | `addsummarycolumns` |
+| `WAVETREND` | `WaveTrend(; channelperiod = 10, averageperiod = 21, signalperiod = 4)` (wt1, wt2) | `addsummarycolumns` |
+| `SQZMOM` | `SqueezeMomentum(; bbperiod = 20, nbdev = 2, kcperiod = 20, …)` (momentum, squeeze `Int` −1…3) | `addsummarycolumns` |
 
 These TA-Lib functions are CausalFrames summarizers already, so this package
 only tests them and adds no constructor:

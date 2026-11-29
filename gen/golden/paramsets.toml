@@ -581,3 +581,80 @@ ICHIMOKU = [
     {optInTenkanPeriod = 100, optInKijunPeriod = 3, optInSenkouBPeriod = 3},
     {optInTenkanPeriod = 7, optInKijunPeriod = 5, optInSenkouBPeriod = 3},
 ]
+
+# S12: TA-Lib 0.8.3's momentum and oscillator additions. Each list holds the
+# parameter sets its C test's goldens use that the 252-bar set can show, an
+# unstable count where the function has one, and a level at short periods.
+CHOP = [{optInTimePeriod = 2}, {optInTimePeriod = 5}, {optInTimePeriod = 30}]
+CHOPTR = [{optInTimePeriod = 2}, {optInTimePeriod = 5}, {optInTimePeriod = 30}]
+CRSI = [
+    {optInTimePeriod = 14, optInStreakPeriod = 14, optInRankPeriod = 20},
+    {optInTimePeriod = 2, optInStreakPeriod = 2, optInRankPeriod = 2},
+    {optInTimePeriod = 3, optInStreakPeriod = 2, optInRankPeriod = 5},
+    {optInTimePeriod = 3, optInStreakPeriod = 9, optInRankPeriod = 5, unstable = 4},
+    {optInTimePeriod = 3, optInStreakPeriod = 2, optInRankPeriod = 5, unstable = "auto4"},
+]
+DOSC = [
+    {optInTimePeriod = 2, optInFirstPeriod = 2, optInSecondPeriod = 2, optInSignalPeriod = 2},
+    {optInTimePeriod = 7, optInFirstPeriod = 2, optInSecondPeriod = 2, optInSignalPeriod = 3},
+    {optInTimePeriod = 21, optInFirstPeriod = 9, optInSecondPeriod = 5, optInSignalPeriod = 13},
+    {unstable = 3},
+    {optInTimePeriod = 2, optInFirstPeriod = 2, optInSecondPeriod = 2, optInSignalPeriod = 2, unstable = "auto4"},
+]
+FISHER = [
+    {optInTimePeriod = 2},
+    {optInTimePeriod = 20},
+    {optInTimePeriod = 50},
+    {unstable = 5},
+]
+KST = [
+    {optInSignalPeriod = 1},
+    {optInSignalPeriod = 50},
+    {optInROC1Period = 30, optInROC2Period = 20, optInROC3Period = 15, optInROC4Period = 10, optInSMA1Period = 15, optInSMA2Period = 10, optInSMA3Period = 10, optInSMA4Period = 10},
+    {optInROC1Period = 1, optInROC2Period = 1, optInROC3Period = 1, optInROC4Period = 1, optInSMA1Period = 1, optInSMA2Period = 1, optInSMA3Period = 1, optInSMA4Period = 1, optInSignalPeriod = 1},
+    {optInROC1Period = 2, optInROC2Period = 3, optInROC3Period = 4, optInROC4Period = 200, optInSMA1Period = 2, optInSMA2Period = 2, optInSMA3Period = 2, optInSMA4Period = 5, optInSignalPeriod = 3},
+]
+KSTEXT = [
+    {optInROCMAType = 1},
+    {optInROCMAType = 1, optInSignalMAType = 1, unstable = 4},
+    {optInROCMAType = 2, optInSignalMAType = 3},
+    {optInROCMAType = 6, optInSignalMAType = 8},
+    {optInROCMAType = 9, optInSignalMAType = 5},
+    {optInROCMAType = 12, optInSignalMAType = 13},
+    {optInROCMAType = 15, optInSignalMAType = 14},
+    {optInROCMAType = 4, optInSignalMAType = 7},
+    {optInROC1Period = 3, optInROC2Period = 4, optInROC3Period = 6, optInROC4Period = 10, optInMA1Period = 3, optInMA2Period = 4, optInMA3Period = 6, optInMA4Period = 8, optInSignalPeriod = 5, optInROCMAType = 1, optInSignalMAType = 1, unstable = "auto4"},
+]
+PSO = [
+    {optInFastK_Period = 5, optInEMAPeriod = 1},
+    {optInFastK_Period = 14, optInEMAPeriod = 3},
+    {optInFastK_Period = 21, optInEMAPeriod = 10},
+    {unstable = 3},
+    {optInFastK_Period = 5, optInEMAPeriod = 2, unstable = "auto4"},
+]
+STC = [
+    {optInFastPeriod = 2, optInSlowPeriod = 3, optInCyclePeriod = 2},
+    {optInFastPeriod = 12, optInSlowPeriod = 26, optInCyclePeriod = 40},
+    {optInFastPeriod = 5, optInSlowPeriod = 13, optInCyclePeriod = 3},
+    {optInFastPeriod = 26, optInSlowPeriod = 2, optInCyclePeriod = 10},
+    {unstable = 5},
+    {optInFastPeriod = 2, optInSlowPeriod = 3, optInCyclePeriod = 2, unstable = "auto4"},
+]
+WAVETREND = [
+    {optInChannelPeriod = 2, optInAveragePeriod = 1, optInSignalPeriod = 1},
+    {optInChannelPeriod = 9, optInAveragePeriod = 12, optInSignalPeriod = 3},
+    {optInChannelPeriod = 20, optInAveragePeriod = 40, optInSignalPeriod = 8},
+    {unstable = 3},
+    {optInChannelPeriod = 2, optInAveragePeriod = 2, optInSignalPeriod = 2, unstable = "auto4"},
+]
+SQZMOM = [
+    {optInKCPeriod = 14},
+    {optInBBPeriod = 14},
+    {optInBBPeriod = 2, optInKCPeriod = 2},
+    {optInBBPeriod = 50, optInNbDev = 2.5, optInKCPeriod = 9, optInFactorWide = 3.0, optInFactorNarrow = 0.5},
+    {optInKCPeriod = 3},
+    {optInKCPeriod = 100},
+    {optInFactorWide = 1.5},
+    {optInFactorNarrow = 1.5},
+    {optInFactorNormal = 2.5},
+]

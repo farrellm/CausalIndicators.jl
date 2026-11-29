@@ -303,8 +303,13 @@ function parseunary(toks, pos, defines)
 end
 
 function parsenum(s::AbstractString)
-    body = replace(s, r"[uUlLfF]+$" => "")
-    startswith(body, r"0[xX]") && return parse(Int, body[3:end]; base = 16)
+    # A hex digit may be an `f`: only the integer suffixes come off a hex literal.
+    body = replace(s, (startswith(s, r"0[xX]") ? r"[uUlL]+$" : r"[uUlLfF]+$") => "")
+    # A hex literal keeps its bits: one past typemax(Int) (a negative double's
+    # bit pattern in an `unsigned long long`) wraps to its two's complement, so
+    # `reinterpret(Float64, v)` still recovers the double.
+    startswith(body, r"0[xX]") &&
+        return reinterpret(Int, parse(UInt64, body[3:end]; base = 16))
     occursin(r"[.eE]", body) && return parse(Float64, body)
     return parse(Int, body)
 end
@@ -388,6 +393,31 @@ function scandecls(toks::Vector{Tok})
                     push!(decls, Decl(ty, name, node))
                 end
                 i = close + 1
+            elseif j + 1 <= n && ispunct(toks[j], "=") && toks[j+1].kind === :str
+                # a character array initialized with (adjacent) string literals,
+                # kept as one string, as C concatenates them
+                k = j + 1
+                parts = String[]
+                while k <= n && (toks[k].kind === :str || ismarker(toks[k]))
+                    toks[k].kind === :str && push!(parts, toks[k].text[2:(end-1)])
+                    k += 1
+                end
+                head = filter(x -> !ismarker(x), toks[i:(j-1)])
+                b = findfirst(x -> ispunct(x, "["), head)
+                if b !== nothing
+                    pre = head[1:(b-1)]
+                    ty = join(
+                        (
+                            x.text for x in pre[1:(end-1)]
+                            if !(x.text in ("static", "const"))
+                        ), " ")
+                    lit = Tok(:str, "\"" * join(parts) * "\"")
+                    push!(
+                        decls,
+                        Decl(ty, pre[end].text, Node(Any[Leaf([lit])], [String[]])),
+                    )
+                end
+                i = k
             elseif j <= n && ispunct(toks[j], "(")
                 # function definition or prototype: skip to `;` or past body
                 k = j

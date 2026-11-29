@@ -49,9 +49,9 @@ re-folds every window from a fresh state, a cold start per window.
 
 **In scope:** every function of the pinned TA-Lib except the element-wise math
 ones. TA-Lib 0.8.1's 182 (121 indicators plus 61 candlestick patterns) and the
-11 of TA-Lib 0.8.3's additions that S11 lands are implemented, and all 193 are
-listed under "Name table". The other 25 of the 36 that 0.8.3 adds land in
-stages S12–S14 (see "Staging").
+23 of TA-Lib 0.8.3's additions that S11 and S12 land are implemented, and all
+205 are listed under "Name table". The other 13 of the 36 that 0.8.3 adds land
+in stages S13 and S14 (see "Staging").
 
 **Non-goals.**
 
@@ -151,6 +151,7 @@ table records which:
      `Variance(corrected = false)`.
    - `BBW` and `PercentB` without `matype` read what `BollingerBands()` reads,
      and `PercentB` also `Last`.
+   - `IBS` reads `Last` of the high, low and close.
 3. **Move it into CausalFrames.** If an indicator needs a *generic* accumulator
    or operator that CausalFrames lacks, it is first added to CausalFrames as a
    prerequisite PR, with its own tests, docs and DESIGN.md entry. The indicator
@@ -407,7 +408,11 @@ given parameters.
   - `ATR`, `NATR`, `PlusDM`, `MinusDM`, `PlusDI`, `MinusDI`, `DX`, `ADX` and
     `RVI` have their own. At period 1 the DMs and DIs ignore it, as TA-Lib's
     period-1 arms do.
-  - `VIDYA`, `McGinley` and `FRAMA` have their own (S11). VIDYA's period 1 is
+  - `VIDYA`, `McGinley` and `FRAMA` have their own (S11), and so do
+    `FisherTransform` and `STC` (S12), which only delays the output.
+    `ConnorsRSI` and `DOSC` inherit RSI's, `DOSC`, `PSO`, `WaveTrend` and
+    `STC`'s MACD line EMA's (each stage passing it before feeding the next),
+    and `KSTExt` its dispatched types'. VIDYA's period 1 is
     a copy that it still delays, as `TA_VIDYA` does; `MA`'s period 1 is not
     delayed. `BBW` and `PercentB` with `matype` inherit the dispatched type's,
     as `BollingerBands` does.
@@ -431,7 +436,8 @@ given parameters.
     from `ta_codegen/input/helpers/auto_stabilization.c` and each lookback:
     `autoema`, `autowilder`, `autoratio`, `autoadx`, `autokama`, `autot3`,
     `autoha`, `autohilbert`, `autohttrend`, `automama`, `autovidya`,
-    `automcgd`, `autoframa` and ADOSC's offset `autoadosc`. `:vidya` as an
+    `automcgd`, `autoframa`, `autofisher`, `autostc` and ADOSC's offset
+    `autoadosc`. `:vidya` as an
     `matype` resolves VIDYA's at `TA_MA`'s CMO period.
   - It resolves at construction (`barkernel`, `MAKernel`), so the per-row path
     is the same as under a count. Every kernel resolves its own id at its own
@@ -553,6 +559,7 @@ The name table's "Tier" column records it.
   - `MEDIAN` (`Median`) and `KURTOSIS` (`Kurtosis`)
   - `CG` and `CTI` (`Count`, `Sum`, `AgeWeightedSum`, and `CTI` `Variance`)
   - `BBW` and `PercentB` without `matype`, as `BollingerBands(:x)`
+  - `IBS` (`Last`), bar-local
 
   By the no-duplication rule, each of these is a CausalFrames summarizer or a
   dependent over CausalFrames accumulators. A dependent is automatically a
@@ -574,6 +581,10 @@ The name table's "Tier" column records it.
     than from the window's count as a dependent would have to at every
     emission, and which is also `matype = :alma`, which needs the kernel
   - `Ichimoku`, whose three lines need three windows of different lengths
+  - S12's oscillators: `CHOP` and `CHOPTR` (each true range reads the
+    previous close, and `lag` shifts by time, not by a bar), `ConnorsRSI`,
+    `DOSC`, `FisherTransform`, `KST`, `KSTExt`, `PSO`, `STC`, `WaveTrend` and
+    `SqueezeMomentum`, recursions or windows over derived series
   - path-dependent states: `SAR`, `SARExt`, `SuperTrend`, `OBV`, `PVT`, `NVI`,
     `PVI`, `ADOSC`, `WAD`
   - indicators that feed a per-row term needing the previous bar into a window
@@ -910,6 +921,16 @@ the goldens check every bar.
     #95), so a constant series does not drift. Every full window gives the
     same flat `LINEARREG` slope, which is 0 up to the one rounding of the fit
     itself (`test/statistics.jl` holds it to 1e-13).
+  - **SQZMOM's squeeze at a tie.** Where a Bollinger band lies exactly on a
+    Keltner channel's edge in real arithmetic, the strict comparison's answer
+    is TA-Lib's rounding, which CausalFrames' compensated sums need not
+    share (one bar of the 2/2 set on TA_SREF). The goldens skip such bars,
+    found by an exact BigFloat margin; test_sqzmom.c's exact ties on dyadic
+    ramps all hold.
+  - **KST near zero.** test_kst.c holds TA_SREF's rows to 1e-13 absolute;
+    its near-zero row (−0.0266) cancels legs of order 100, and the
+    compensated window means land 1.3e-13 from LEAN there, so the port holds
+    2e-13.
   - **CTI's cross term.** `CTI` takes the value side's spread from
     `Variance`, which is measured from a shift, but its cross term is
     `AgeWeightedSum − Sum·(n − 1)/2`, two price-scale sums each rounded once.
@@ -1087,6 +1108,15 @@ README rows together, and updates this document where reality differs.
   comment inside a continued `#define` no longer hides the arrays after it
   (test_median.c's and test_kurtosis.c's goldens). CTI's cancellation corpus
   holds to 1e-8, not 1e-9 (see "Testing"). **Complete.**
+- **S12:** TA-Lib 0.8.3's momentum and oscillator additions (12). IBS is a
+  bar-local `Last` dependent; CHOP, CHOPTR, ConnorsRSI (`CRSI`), DOSC,
+  FisherTransform (`FISHER`), KST, KSTExt, PSO, STC, WaveTrend and
+  SqueezeMomentum (`SQZMOM`) are plain. FISHER and STC own an unstable id with
+  its Auto-Stabilization rule. MACD's line is now `MACDLineKernel`, which STC
+  reuses. The extractor now reads `unsigned long long` and string-initialized
+  `char` arrays, and keeps a hex literal's trailing `f` digit (test_crsi.c's
+  bit goldens, test_sqzmom.c's level strings). It needed no upstream
+  addition. **Complete.**
 
 A stage PR may find that an indicator can claim a stronger tier, or needs
 another upstream addition. It then amends the name table and "Upstream
@@ -1098,7 +1128,7 @@ None. Registering CausalFrames was decided against (see S0′).
 
 ## Name table
 
-All 193 implemented TA-Lib functions: 0.8.1's 182 and S11's 11. The table is
+All 205 implemented TA-Lib functions: 0.8.1's 182, S11's 11 and S12's 12. The table is
 generated from the pinned YAML.
 
 - **Relation** is the no-duplication resolution:
@@ -1311,3 +1341,15 @@ generated from the pinned YAML.
 | `MCGD` | `McGinley` | S11 | new state | plain | real | period=14, unstable=0 | (one column) |
 | `FRAMA` | `FRAMA` | S11 | new state (`Max`/`Min` and `First` windows) | plain | high, low | period=16 (even), unstable=0 | (one column) |
 | `ICHIMOKU` | `Ichimoku` | S11 | new state (three `Max`/`Min` windows) | plain | high, low | tenkanperiod=9, kijunperiod=26, senkoubperiod=52 | tenkansen, kijunsen, senkouspana, senkouspanb |
+| `IBS` | `IBS` | S12 | dependent: `Last` | Group | high, low, close | any window (bar-local) | (one column) |
+| `CHOP` | `CHOP` | S12 | new state (true range; `Sum`, `Max`, `Min` windows) | plain | high, low, close | period=14 | (one column) |
+| `CHOPTR` | `CHOPTR` | S12 | new state (as CHOP, the box over true highs and lows) | plain | high, low, close | period=14 | (one column) |
+| `CRSI` | `ConnorsRSI` | S12 | new state (two `GainLossKernel`s, streak, `PercentRank` window) | plain | real | period=3, streakperiod=2, rankperiod=100, unstable=0 | (one column) |
+| `DOSC` | `DOSC` | S12 | new state (RSI → EMA → EMA − SMA) | plain | real | period=14, firstperiod=5, secondperiod=3, signalperiod=9, unstable=0 | (one column) |
+| `FISHER` | `FisherTransform` | S12 | new state (`Max`/`Min` window of the midpoint) | plain | high, low | period=10, unstable=0 | fisher, trigger |
+| `KST` | `KST` | S12 | new state (four `First` lags and `MAKernel{:sma}`s, signal) | plain | real | roc1..4period=10,15,20,30, sma1..4period=10,10,10,15, signalperiod=9 | kst, signal |
+| `KSTEXT` | `KSTExt` | S12 | new state (KST's, with `matype`s) | plain | real | as KST (ma1..4period), rocmatype=:sma, signalmatype=:sma, unstable=0 | kst, signal |
+| `PSO` | `PSO` | S12 | new state (%K over `Max`/`Min`, two `EMAKernel`s) | plain | high, low, close | fastkperiod=8, emaperiod=5, unstable=0 | (one column) |
+| `STC` | `STC` | S12 | new state (`MACDLineKernel`, two `Max`/`Min` windows) | plain | real | fastperiod=23, slowperiod=50, cycleperiod=10, unstable=0 | (one column) |
+| `WAVETREND` | `WaveTrend` | S12 | new state (three `EMAKernel`s, `SMAKernel`) | plain | high, low, close | channelperiod=10, averageperiod=21, signalperiod=4, unstable=0 | wt1, wt2 |
+| `SQZMOM` | `SqueezeMomentum` | S12 | new state (`Mean`/`Std`, `Mean`, `Max`/`Min` windows, `LinearReg` window) | plain | high, low, close | bbperiod=20, nbdev=2, kcperiod=20, factorwide=2, factornormal=1.5, factornarrow=1 | momentum, squeeze (`Int`) |

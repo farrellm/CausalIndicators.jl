@@ -288,6 +288,43 @@ fold and are not listed again:
       tenkan/span B swap and the flat series. The display-shift leg (#489) has
       no counterpart.
 
+The S12 files, in `test/momentum083.jl`:
+
+- [x] `test_ibs.c`: the degenerate bars (the NaN high included), TA_SREF's
+      rows bit for bit, the composition with BOP's quotient and 2^k scale
+      invariance.
+- [x] `test_chop.c`: both boxes against a re-summed window scan at periods
+      2–100 over TA_SREF, the synthetic and the staircase, the published
+      vector, Skender's and the synthetic goldens, and the exact edges (flat,
+      gap into flat, no clamp, staircase 0, 2^-60, off-contract closes). The
+      constant box at period 61 is held to 1e-12 of 100, not exactly: the
+      compensated sliding sum is the correctly rounded 61·TR.
+- [x] `test_crsi.c`: trading-signals' goldens at 1e-12 (the anchored row by
+      starting the series at TA-Lib's anchor), flat/rising/falling exactly,
+      the zero close and its exact arm, and the unstable period dropping only
+      leading bars, bit for bit.
+- [x] `test_dosc.c`: LEAN's goldens at 1e-12, the flat run's exact 0 and its
+      transient, and the lookback. The composition leg's independent RSI and
+      EMA unstable periods have no counterpart (one keyword).
+- [x] `test_fisher.c`: the 50-digit goldens (clamp included), Tulip's and
+      LEAN's vectors, the flat run and flat series, and the unstable period's
+      first trigger.
+- [x] `test_kst.c`, `test_kstext.c`: LEAN's rows (KST's near-zero row at 2e-13,
+      DESIGN.md "Testing"), the grid against a naive ROC/mean composite over
+      TA_SREF, a zero price and negative values, flat 0, KSTEXT's SMA as KST,
+      its LEAN rows per MA type and the lookback pins.
+- [x] `test_pso.c`: the 60-digit, LEAN, trading-signals and #473 series rows,
+      the exact-zero flat run, the machine-flat run bit for bit, the lookback.
+- [x] `test_stc.c`: LEAN's rows, the start-anchored early rows, the trend's
+      held 100, the flat runs down to the subnormal halving bit for bit, the
+      swap and equal periods, the lookback.
+- [x] `test_wavetrend.c`: LEAN's goldens, the flat run's decay, the lookback.
+      The subnormal-divisor series is not ported.
+- [x] `test_sqzmom.c`: the lookback cases, pandas' and ta4j's captures
+      (momentum to 1e-13 of the close, levels exactly), the exact ties, flat,
+      nbdev 0 and the short series. The composition legs restate TA-Lib's own
+      calls.
+
 Not ported, being out of scope:
 
 - `test_div_zero.c` covers `DIV`, an element-wise operator
