@@ -28,7 +28,9 @@ end
 # ta_ALMA.c's weights, in its expression order: unnormalized Gaussians, then
 # each divided by their sum.
 function almaweights(::Type{T}, p, sigma, offset) where {T}
-    m = floor(Int, T(offset) * (p - 1))
+    # The peak in Float64, as ta_ALMA.c takes it: offset rounded to Float32 can
+    # move it a bar (0.58 at period 51).
+    m = floor(Int, Float64(offset) * (p - 1))
     s = T(p) / T(sigma)
     twossq = 2 * s * s
     g = [exp(-(T(j - m) * T(j - m)) / twossq) for j in 0:(p-1)]

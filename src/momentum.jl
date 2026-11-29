@@ -2192,7 +2192,10 @@ CausalFrames.fresh(::CTI{C}, ::NamedTuple) where {C} =
 # coefficient is negated. The age side is exact: Σk² − (Σk)²/n = n(n² − 1)/12.
 function ctivalue(n, s, a, v)
     ssx = n * v
-    ssy = n * (n * n - 1) / 12
+    # In floating point, as ta_CTI.c takes it: the integer n³ overflows past
+    # about two million rows, which an expanding window reaches.
+    m = float(n)
+    ssy = m * (m * m - 1) / 12
     spxy = a - s * ((n - 1) / 2)
     ssx > 0 && ssx * ssy > 0 || return zero(spxy / ssy)
     return clamp(-spxy / sqrt(ssx * ssy), -1, 1)
