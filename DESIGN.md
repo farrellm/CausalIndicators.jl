@@ -743,6 +743,15 @@ window, which is rarely what a recursive indicator wants. Its docstring says so.
   no abstract field types.
   - `update!` allocates nothing, and `fresh!` zeroes everything in place.
     Allocation tests pin both.
+  - A kernel returns early on each `missing` value in its own statement
+    (`ismissing(a) && return nothing`), never as `(ismissing(a) ||
+    ismissing(b)) && return nothing`. JuliaLowering, the default lowering
+    since Julia 1.14.0-beta2, stores `a || b` in a slot before branching, so
+    inference no longer narrows `a` and `b` after the joined form; the
+    returned tuple then holds a `Union{Missing,T}` and is boxed
+    ([JuliaLang/julia#65448](https://github.com/JuliaLang/julia/issues/65448)).
+    Once a 1.14 release fixes it, the joined form is safe again, but the split
+    one costs nothing, so there is no need to revert it.
   - The per-row work sits behind CausalFrames' existing function barriers, so no
     new barrier is needed.
 - **`MA(:x; period, matype)`** is a constructor function mirroring TA-Lib's
