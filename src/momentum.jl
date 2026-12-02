@@ -2650,7 +2650,10 @@ end
     r2 = kstleg!(l[2], m[2], st[2], i, x)
     r3 = kstleg!(l[3], m[3], st[3], i, x)
     r4 = kstleg!(l[4], m[4], st[4], i, x)
-    (ismissing(r1) || ismissing(r2) || ismissing(r3) || ismissing(r4)) && return nothing
+    ismissing(r1) && return nothing
+    ismissing(r2) && return nothing
+    ismissing(r3) && return nothing
+    ismissing(r4) && return nothing
     kst = r1 + 2 * r2 + 3 * r3 + 4 * r4
     sig = step!(k.signal, kst)
     ismissing(sig) && return nothing
