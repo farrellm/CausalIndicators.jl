@@ -410,9 +410,10 @@ given parameters.
     period-1 arms do.
   - `VIDYA`, `McGinley` and `FRAMA` have their own (S11), and so do
     `FisherTransform` and `STC` (S12), which only delays the output.
-    `ConnorsRSI` and `DOSC` inherit RSI's, `DOSC`, `PSO`, `WaveTrend` and
-    `STC`'s MACD line EMA's (each stage passing it before feeding the next),
-    and `KSTExt` its dispatched types'. VIDYA's period 1 is
+    Others inherit their stages' unstable periods, each stage passing its
+    unstable bars before it feeds the next: `ConnorsRSI` and `DOSC` inherit
+    RSI's; `DOSC`, `PSO`, `WaveTrend` and the MACD line inside `STC` inherit
+    EMA's; and `KSTExt` inherits those of its dispatched MA types. VIDYA's period 1 is
     a copy that it still delays, as `TA_VIDYA` does; `MA`'s period 1 is not
     delayed. `BBW` and `PercentB` with `matype` inherit the dispatched type's,
     as `BollingerBands` does.
