@@ -48,6 +48,24 @@ end
             (u -> MA(:close; matype = :ema, unstable = u), 179, 314),
             # ... and SMA has none.
             (u -> MA(:close; matype = :sma, unstable = u), 29, 29),
+            # S12. FISHER's own id: 9 + (5·(10 + 6) + 1) ÷ 2, 9 + (5·(19 + 6) + 1) ÷ 2
+            (u -> FisherTransform(; unstable = u), 49, 72),
+            # STC: EMA's at the slow period, then its own,
+            # (5·10 + 1) ÷ 2 + 3·(50 + 1), and the two windows
+            (u -> STC(:close; unstable = u), 49 + 250 + 18 + 178,
+                49 + 475 + 18 + 48 + 153),
+            # CRSI: each RSI leg at its own period, against the rank's
+            # rankperiod + 1, which dominates at the defaults
+            (u -> ConnorsRSI(:close; unstable = u), 101, 101),
+            (u -> ConnorsRSI(:close; rankperiod = 5, unstable = u), 3 + 30, 3 + 57),
+            # PSO: EMA's at the EMA period, once per pass
+            (u -> PSO(; unstable = u), 7 + 2 * (4 + 25), 7 + 2 * (4 + 48)),
+            # WAVETREND: EMA's on each of its three stages
+            (u -> WaveTrend(; unstable = u),
+                2 * (9 + 50) + (20 + 105) + 3, 2 * (9 + 95) + (20 + 200) + 3),
+            # DOSC: RSI's, then EMA's at each smoothing period
+            (u -> DOSC(:close; unstable = u), 14 + 140 + (4 + 25) + (2 + 15) + 8,
+                14 + 266 + (4 + 48) + (2 + 29) + 8),
         ]
         for (ctor, lb4, lb8) in cases
             @test autolookback(ctor(:auto4)) == lb4
