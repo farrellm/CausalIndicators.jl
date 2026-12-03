@@ -38,24 +38,34 @@ CausalFrames.fresh(::StdDev{C,K}, ::NamedTuple) where {C,K} =
 # Linear regression on the bar position
 
 """
-    LinearRegFit{K,C}
+    LinearRegFit{K,C,I}
 
 The dependent behind [`LinearReg`](@ref), [`LinearRegSlope`](@ref),
 [`LinearRegIntercept`](@ref), [`LinearRegAngle`](@ref) and [`TSF`](@ref): the
 least-squares line through the window's values of column `C` against the bar
-position, reported as `K`.
+position, reported as `K`. The position is the bar's age when `I` is
+`nothing`, else the row-number column `I`.
 """
-struct LinearRegFit{K,C} <: GroupSummarizer end
+struct LinearRegFit{K,C,I} <: GroupSummarizer end
 
-linearregfit(K, column) = withterms(LinearRegFit{K,colname(column)}(), column)
+linearregfit(K, column, ::Nothing) =
+    withterms(LinearRegFit{K,colname(column),nothing}(), column)
+linearregfit(K, column, index) =
+    withterms(LinearRegFit{K,colname(column),colname(index)}(), column, index)
 
-CausalFrames.dependencies(::LinearRegFit{K,C}) where {K,C} =
+CausalFrames.dependencies(::LinearRegFit{K,C,nothing}) where {K,C} =
     (Count(), Sum(C), AgeWeightedSum(C))
+CausalFrames.dependencies(::LinearRegFit{K,C,I}) where {K,C,I} =
+    (Count(), Sum(C), Covariance(I, C; corrected = false))
 CausalFrames.emptyvalue(::LinearRegFit{K,C}) where {K,C} =
     missings((Symbol(C, :_, K),))
-CausalFrames.fresh(::LinearRegFit{K,C}, ::NamedTuple) where {K,C} =
+CausalFrames.fresh(::LinearRegFit{K,C,nothing}, ::NamedTuple) where {K,C} =
     derivedvalue(Symbol(C, :_, K),
         (:count, Symbol(C, :_sum), Symbol(C, :_ageweightedsum)), lifted(regvalue(Val(K))))
+CausalFrames.fresh(::LinearRegFit{K,C,I}, ::NamedTuple) where {K,C,I} =
+    derivedvalue(Symbol(C, :_, K),
+        (:count, Symbol(C, :_sum), Symbol(I, :_, C, :_covariance)),
+        lifted(indexedregvalue(Val(K))))
 
 # ta_LINEARREG.c's closed forms over the `n` bars of the window, with `x` the
 # bar's age (0 for the newest), so `Σx·y` is CausalFrames' `AgeWeightedSum`.
@@ -79,6 +89,26 @@ regvalue(::Val{:linearregintercept}) = linearreginterceptvalue
 regvalue(::Val{:linearregangle}) = linearreganglevalue
 regvalue(::Val{:tsf}) = tsfvalue
 
+# The same line from the window's mean and the uncorrected covariance `c` of
+# the values with a row number that steps by one, whose own variance is
+# exactly (n² − 1)/12, so `m` is again the slope per bar forward in time. The
+# co-moment is folded from a shift, so the slope does not cancel on a level;
+# the value at the window's centre is its mean.
+@inline function indexedregline(n, s, c)
+    m = float(n)
+    return c / ((m * m - 1) / 12), s / n, (m - 1) / 2
+end
+indexedlinearregvalue(n, s, c) = ((m, y, h) = indexedregline(n, s, c); y + m * h)
+indexedlinearregslopevalue(n, s, c) = first(indexedregline(n, s, c))
+indexedlinearreginterceptvalue(n, s, c) = ((m, y, h) = indexedregline(n, s, c); y - m * h)
+indexedlinearreganglevalue(n, s, c) = atan(first(indexedregline(n, s, c))) * (180 / π)
+indexedtsfvalue(n, s, c) = ((m, y, h) = indexedregline(n, s, c); y + m * (h + 1))
+indexedregvalue(::Val{:linearreg}) = indexedlinearregvalue
+indexedregvalue(::Val{:linearregslope}) = indexedlinearregslopevalue
+indexedregvalue(::Val{:linearregintercept}) = indexedlinearreginterceptvalue
+indexedregvalue(::Val{:linearregangle}) = indexedlinearreganglevalue
+indexedregvalue(::Val{:tsf}) = indexedtsfvalue
+
 const LINEARREG_DOC = """
 The line is fitted by least squares to the window's values against their bar
 positions. It is a dependent over CausalFrames' `Count`, `Sum` and
@@ -86,10 +116,28 @@ positions. It is a dependent over CausalFrames' `Count`, `Sum` and
 of the family over the same column. It is window-agnostic: TA-Lib's
 `period = p` is `Bars(p)`, and its lookback `p − 1` is the window's
 partial-window rule. A window of one bar has no line and gives `NaN`.
+
+The line's sums are rounded at the values' scale, so on a small spread at a
+high level the slope cancels: about 1e-9 of it for a spread of 1e-7 of the
+level. With `index`, a column that numbers the rows by one (a running
+`Count()`), the fit reads `Covariance(index, column; corrected = false)`
+instead of `AgeWeightedSum`. That co-moment is folded from a shift, so the
+slope holds to about 1e-16 there, and the line's values to the rounding of the
+window's mean (CausalFrames.jl#157):
+
+```julia
+p |> addsummarycolumns(Count()) |>
+    addrollingcolumns((w = Bars(14),), LinearRegSlope(:close; index = :count))
+```
+
+The index must number every row of the series, so with `key` the `Count` takes
+the same key as the window. CausalFrames bakes `corrected` into the state
+type, so the index form cannot share a call with a corrected `Covariance` of
+the same two columns.
 """
 
 """
-    LinearReg(column::ColumnSpec) -> Summarizer
+    LinearReg(column::ColumnSpec; index = nothing) -> Summarizer
 
 TA-Lib's `LINEARREG`, the least-squares line's value at the newest bar of the
 window, in `:{column}_linearreg`.
@@ -97,10 +145,11 @@ window, in `:{column}_linearreg`.
 $LINEARREG_DOC
 TA-Lib: `ta_codegen/input/linearreg/linearreg.yaml`, `linearreg.md`.
 """
-LinearReg(column::ColumnSpec) = linearregfit(:linearreg, column)
+LinearReg(column::ColumnSpec; index::Union{Nothing,ColumnSpec} = nothing) =
+    linearregfit(:linearreg, column, index)
 
 """
-    LinearRegSlope(column::ColumnSpec) -> Summarizer
+    LinearRegSlope(column::ColumnSpec; index = nothing) -> Summarizer
 
 TA-Lib's `LINEARREG_SLOPE`, the least-squares line's slope per bar over the
 window, in `:{column}_linearregslope`.
@@ -109,10 +158,11 @@ $LINEARREG_DOC
 TA-Lib: `ta_codegen/input/linearreg_slope/linearreg_slope.yaml`,
 `linearreg_slope.md`.
 """
-LinearRegSlope(column::ColumnSpec) = linearregfit(:linearregslope, column)
+LinearRegSlope(column::ColumnSpec; index::Union{Nothing,ColumnSpec} = nothing) =
+    linearregfit(:linearregslope, column, index)
 
 """
-    LinearRegIntercept(column::ColumnSpec) -> Summarizer
+    LinearRegIntercept(column::ColumnSpec; index = nothing) -> Summarizer
 
 TA-Lib's `LINEARREG_INTERCEPT`, the least-squares line's value at the oldest
 bar of the window, in `:{column}_linearregintercept`.
@@ -121,10 +171,11 @@ $LINEARREG_DOC
 TA-Lib: `ta_codegen/input/linearreg_intercept/linearreg_intercept.yaml`,
 `linearreg_intercept.md`.
 """
-LinearRegIntercept(column::ColumnSpec) = linearregfit(:linearregintercept, column)
+LinearRegIntercept(column::ColumnSpec; index::Union{Nothing,ColumnSpec} = nothing) =
+    linearregfit(:linearregintercept, column, index)
 
 """
-    LinearRegAngle(column::ColumnSpec) -> Summarizer
+    LinearRegAngle(column::ColumnSpec; index = nothing) -> Summarizer
 
 TA-Lib's `LINEARREG_ANGLE`, the least-squares line's slope as an angle in
 degrees, `atan(slope)·180/π`, in `:{column}_linearregangle`.
@@ -133,10 +184,11 @@ $LINEARREG_DOC
 TA-Lib: `ta_codegen/input/linearreg_angle/linearreg_angle.yaml`,
 `linearreg_angle.md`.
 """
-LinearRegAngle(column::ColumnSpec) = linearregfit(:linearregangle, column)
+LinearRegAngle(column::ColumnSpec; index::Union{Nothing,ColumnSpec} = nothing) =
+    linearregfit(:linearregangle, column, index)
 
 """
-    TSF(column::ColumnSpec) -> Summarizer
+    TSF(column::ColumnSpec; index = nothing) -> Summarizer
 
 TA-Lib's `TSF`, the time series forecast: the least-squares line extended one
 bar past the newest bar of the window, in `:{column}_tsf`.
@@ -144,7 +196,8 @@ bar past the newest bar of the window, in `:{column}_tsf`.
 $LINEARREG_DOC
 TA-Lib: `ta_codegen/input/tsf/tsf.yaml`, `tsf.md`.
 """
-TSF(column::ColumnSpec) = linearregfit(:tsf, column)
+TSF(column::ColumnSpec; index::Union{Nothing,ColumnSpec} = nothing) =
+    linearregfit(:tsf, column, index)
 
 # ---------------------------------------------------------------------------
 # PercentRank100

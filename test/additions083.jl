@@ -52,6 +52,10 @@ trows(t, name) = t["tables"][name]["rows"]
 # One output of `s` over the series `x` (as the column `:close`).
 series1(s, x; window = nothing) = only(foldseries(s, (close = x,); window))
 
+# `CTI(:close; index = :count)` under `Bars(n)`, over a running `Count`.
+indexedcti(x, n) =
+    only(foldindexed(CTI(:close; index = :count), (close = x,); window = Bars(n)))
+
 # C's `memcmp` on two doubles: equal bits, so -0.0 is not 0.0 and NaN is NaN.
 samebits(a, b) =
     !ismissing(a) && !ismissing(b) &&
@@ -304,28 +308,30 @@ end
         for g in trows(t, "ctiGoldens")
             got = series1(CTI(:close), close; window = Bars(g["period"]))
             @test got[g["bar"]+1] ≈ g["exact"] atol = 1e-12
+            got = indexedcti(close, g["period"])
+            @test got[g["bar"]+1] ≈ g["exact"] atol = 1e-12
         end
         # The cancellation corpus: spread 1e-5 on a level of 100, which
         # n·Σx² − (Σx)² loses. The variance is measured from a shift and holds,
-        # but the cross term Σk·x − Σx·(n − 1)/2 is two price-scale sums each
-        # rounded once, about 1e-8 of it here, where ta_CTI.c's shifted sums
-        # meet the C test's 1e-9. A shifted age-weighted sum would be an
-        # upstream accumulator (PLAN.md, S10).
-        got = collect(
-            skipmissing(
-                series1(CTI(:close), tarr(t, "ctiCancelCorpus");
-                    window = Bars(20)),
-            ),
-        )
+        # but the default form's cross term Σk·x − Σx·(n − 1)/2 is two
+        # price-scale sums each rounded once, about 1e-8 of it here. With a
+        # running `Count` as `index`, the cross term is a co-moment from a
+        # shift, as in ta_CTI.c, and meets the C test's 1e-9 (CausalFrames.jl#157).
+        corpus = tarr(t, "ctiCancelCorpus")
         want = tarr(t, "ctiCancelGolden")
+        got = collect(skipmissing(series1(CTI(:close), corpus; window = Bars(20))))
         @test length(got) == length(want)
         @test maximum(abs.(got .- want)) <= 1e-8
-        @test_broken maximum(abs.(got .- want)) <= 1e-9
-        # Exact lines give exactly ±1.
+        got = collect(skipmissing(indexedcti(corpus, 20)))
+        @test length(got) == length(want)
+        @test maximum(abs.(got .- want)) <= 1e-9
+        # Exact lines give exactly ±1. The index form's `Correlation` rounds
+        # through two square roots, so it lands within a few ulps.
         for (x, s) in
             (([10.0 + 0.5i for i in 0:399], 1.0), ([10.0 - 0.5i for i in 0:399], -1.0))
             for n in 2:7:60
                 @test all(==(s), skipmissing(series1(CTI(:close), x; window = Bars(n))))
+                @test all(v -> abs(v - s) <= 4eps(), skipmissing(indexedcti(x, n)))
             end
         end
         # A window gone flat gives exactly 0, at three levels.
@@ -333,6 +339,7 @@ end
             x = vcat(close[1:100], fill(level, 300))
             got = series1(CTI(:close), x; window = Bars(n))
             @test all(==(0.0), got[(100+n):end])
+            @test all(==(0.0), indexedcti(x, n)[(100+n):end])
         end
         # Two bars: the sign of the move, or 0 for none.
         got = series1(CTI(:close), close; window = Bars(2))

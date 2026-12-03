@@ -84,7 +84,7 @@ default or constant assumes daily bars. One example is the Hilbert family's
 | `KC` | `KeltnerChannels(; period = 20, atrperiod = 10, nbdev = 2)` | `addsummarycolumns` |
 | `SAR`, `SAREXT` | `SAR(; acceleration = 0.02, maximum = 0.2)`, `SARExt(; startvalue = 0, …)` | `addsummarycolumns` |
 | `SUPERTREND` | `SuperTrend(; period = 10, multiplier = 3.0)` | `addsummarycolumns` |
-| `LINEARREG`, `LINEARREG_SLOPE`, `LINEARREG_INTERCEPT`, `LINEARREG_ANGLE`, `TSF` | `LinearReg(:x)`, `LinearRegSlope(:x)`, `LinearRegIntercept(:x)`, `LinearRegAngle(:x)`, `TSF(:x)` | `Bars(14)` |
+| `LINEARREG`, `LINEARREG_SLOPE`, `LINEARREG_INTERCEPT`, `LINEARREG_ANGLE`, `TSF` | `LinearReg(:x)`, `LinearRegSlope(:x)`, `LinearRegIntercept(:x)`, `LinearRegAngle(:x)`, `TSF(:x)`; `index = :count` (a running `Count()` column) keeps the slope from cancelling far from zero | `Bars(14)` |
 | `PERCENTRANK` | `PercentRank100(:x)` | `Bars(101)` (period + 1) |
 | `BETA` | `Beta(:x, :y; period = 5)` | `addsummarycolumns` |
 | `AD` | `AD(; high, low, close, volume)` | `addsummarycolumns` |
@@ -125,7 +125,7 @@ default or constant assumes daily bars. One example is the Hilbert family's
 | `ICHIMOKU` | `Ichimoku(; tenkanperiod = 9, kijunperiod = 26, senkoubperiod = 52)` (tenkansen, kijunsen, senkouspana, senkouspanb, unshifted) | `addsummarycolumns` |
 | `BBW`, `PERCENTB` | `BBW(:x; nbdevup = 2, nbdevdn = 2)`, `PercentB(:x; …)` (SMA), or with `matype` and `period = 20` | `Bars(20)`, or `addsummarycolumns` with `matype` |
 | `CG` | `CG(:x)` | `Bars(10)` |
-| `CTI` | `CTI(:x)` (0 on a flat window) | `Bars(20)` |
+| `CTI` | `CTI(:x)` (0 on a flat window); `index = :count` (a running `Count()` column) keeps it from cancelling far from zero | `Bars(20)` |
 | `IBS` | `IBS(; high, low, close)` (0.5 on a bar with no range) | any window (bar-local) |
 | `CHOP`, `CHOPTR` | `CHOP(; period = 14)`, `CHOPTR(; period = 14)` (true-range box) | `addsummarycolumns` |
 | `CRSI` | `ConnorsRSI(:x; period = 3, streakperiod = 2, rankperiod = 100)` | `addsummarycolumns` |
