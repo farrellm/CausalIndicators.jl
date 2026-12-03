@@ -32,7 +32,8 @@ rows in `:count`: the pipeline that an indicator's `index = :count` form reads
 function foldindexed(s, table; window)
     cols = Tables.columntable(table)
     n = length(first(cols))
-    p = readtable(merge((time = collect(1:n),), cols)) |>
+    p =
+        readtable(merge((time = collect(1:n),), cols)) |>
         addsummarycolumns(Count()) |> addrollingcolumns((w = window,), s)
     df = DataFrame(load(Context(0, n + 1), p))
     outs = [c for c in propertynames(df) if c ∉ (:time, :count) && !haskey(cols, c)]
