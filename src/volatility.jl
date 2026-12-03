@@ -294,7 +294,8 @@ end
     k.prevx = x
     update!(k.std, (x = x,))
     sigma = value(k.std).x_std
-    (ismissing(sigma) || !started) && return nothing
+    ismissing(sigma) && return nothing
+    !started && return nothing
     step!(k.up, d > 0 ? sigma : zero(T))
     step!(k.dn, d < 0 ? sigma : zero(T))
     nseen(k.up) > lookback(k.up) + k.unstable || return nothing

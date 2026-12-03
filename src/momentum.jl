@@ -380,7 +380,8 @@ end
     n = k.n += 1
     vf = n > k.fastoffset ? step!(k.fast, x) : missing
     vs = n > k.slowoffset ? step!(k.slow, x) : missing
-    (ismissing(vf) || ismissing(vs)) && return missing
+    ismissing(vf) && return missing
+    ismissing(vs) && return missing
     return vf - vs
 end
 
@@ -551,7 +552,8 @@ CausalFrames.fresh!(k::PriceOscillatorKernel) =
     vf = step!(k.fast, x)
     vs = step!(k.slow, x)
     k.deadafter >= 0 && (k.zerorun = abs(x) <= 0 ? k.zerorun + 1 : 0)
-    (ismissing(vf) || ismissing(vs)) && return nothing
+    ismissing(vf) && return nothing
+    ismissing(vs) && return nothing
     k.deadafter >= 0 && k.zerorun > k.deadafter && return (zero(vs),)
     return (oscillatorvalue(Val(K), vf, vs),)
 end
@@ -1420,7 +1422,8 @@ end
     m = (h + l) / 2
     f = step!(k.fast, m)
     s = step!(k.slow, m)
-    (ismissing(f) || ismissing(s)) && return nothing
+    ismissing(f) && return nothing
+    ismissing(s) && return nothing
     ao = f - s
     G === Nothing && return (ao,)
     sig = step!(k.signal, ao)
@@ -1689,7 +1692,8 @@ CausalFrames.fresh!(k::DPOKernel) = (fresh!(k.sma); fresh!(k.lagged); k)
     m = step!(k.sma, x)
     update!(k.lagged, (x = x,))
     old = value(k.lagged).x_first
-    (ismissing(m) || ismissing(old)) && return nothing
+    ismissing(m) && return nothing
+    ismissing(old) && return nothing
     return (old::T - m::T,)
 end
 
@@ -1739,7 +1743,8 @@ CausalFrames.fresh!(k::CoppockKernel) = (fresh!(k.lag1); fresh!(k.lag2); fresh!(
     update!(k.lag1, (x = x,))
     update!(k.lag2, (x = x,))
     a, b = value(k.lag1).x_first, value(k.lag2).x_first
-    (ismissing(a) || ismissing(b)) && return nothing
+    ismissing(a) && return nothing
+    ismissing(b) && return nothing
     v = step!(k.wma, rocvalue(a::T, x) + rocvalue(b::T, x))
     return ismissing(v) ? nothing : (v::T,)
 end

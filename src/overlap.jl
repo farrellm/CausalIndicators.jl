@@ -574,7 +574,8 @@ CausalFrames.fresh!(k::BollingerKernel) = (fresh!(k.ma); fresh!(k.std); k)
     m = step!(k.ma, x)
     update!(k.std, (x = x,))
     sd = value(k.std).x_std
-    (ismissing(m) || ismissing(sd)) && return nothing
+    ismissing(m) && return nothing
+    ismissing(sd) && return nothing
     return bbandsvalues(m::T, sd::T, k.nbdevup, k.nbdevdn)
 end
 
