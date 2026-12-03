@@ -21,3 +21,20 @@ function foldseries(s, table; window = nothing, key = nothing)
     outs = [c for c in propertynames(df) if c !== :time && !haskey(cols, c)]
     return NamedTuple{Tuple(outs)}(Tuple(df[!, c] for c in outs))
 end
+
+"""
+    foldindexed(s, table; window) -> NamedTuple
+
+As [`foldseries`](@ref) under `window`, after a running `Count()` numbers the
+rows in `:count`: the pipeline that an indicator's `index = :count` form reads
+(CausalFrames.jl#157). The `:count` column is not returned.
+"""
+function foldindexed(s, table; window)
+    cols = Tables.columntable(table)
+    n = length(first(cols))
+    p = readtable(merge((time = collect(1:n),), cols)) |>
+        addsummarycolumns(Count()) |> addrollingcolumns((w = window,), s)
+    df = DataFrame(load(Context(0, n + 1), p))
+    outs = [c for c in propertynames(df) if c ∉ (:time, :count) && !haskey(cols, c)]
+    return NamedTuple{Tuple(outs)}(Tuple(df[!, c] for c in outs))
+end

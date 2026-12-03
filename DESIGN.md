@@ -138,7 +138,8 @@ table records which:
      (`:adr_range`, `:accbands_up`, `:accbands_dn`).
    - `BollingerBands()` reads `Mean` and `Std(corrected = false)`.
    - The `LINEARREG` family and `TSF` read `Count`, `Sum` and
-     `AgeWeightedSum`.
+     `AgeWeightedSum`, or with `index` (a running `Count()` column)
+     `Covariance(index, x; corrected = false)` in place of `AgeWeightedSum`.
    - `AD`, `CMF` and `VWAP` read `Sum`s of namespaced row terms (`:ad_mfv`,
      shared by `AD` and `CMF`, and `:vwap_pv`, `:vwap_v`), `RVOL` reads
      `Count`, `Sum` and `Last`, and `MarketFI` reads `Last`.
@@ -148,7 +149,9 @@ table records which:
      `Bars(period + 1)`: the `TSF` of the window's older bars, against the
      newest.
    - `CG` reads `Count`, `Sum` and `AgeWeightedSum`, and `CTI` those and
-     `Variance(corrected = false)`.
+     `Variance(corrected = false)`. `CTI(:x; index = :count)`, over a running
+     `Count()` column, reads `Correlation(:count, :x)` and the `Variance`
+     instead.
    - `BBW` and `PercentB` without `matype` read what `BollingerBands()` reads,
      and `PercentB` also `Last`.
    - `IBS` reads `Last` of the high, low and close.
@@ -558,7 +561,8 @@ The name table's "Tier" column records it.
   - `FOSC` (`Count`, `Sum`, `AgeWeightedSum`, `Last` under `Bars(period + 1)`)
   - `TRange` (`First`/`Last` under `Bars(2)`)
   - `MEDIAN` (`Median`) and `KURTOSIS` (`Kurtosis`)
-  - `CG` and `CTI` (`Count`, `Sum`, `AgeWeightedSum`, and `CTI` `Variance`)
+  - `CG` and `CTI` (`Count`, `Sum`, `AgeWeightedSum`, and `CTI` `Variance`;
+    `CTI` with `index`, `Correlation` and `Variance`)
   - `BBW` and `PercentB` without `matype`, as `BollingerBands(:x)`
   - `IBS` (`Last`), bar-local
 
@@ -946,9 +950,24 @@ the goldens check every bar.
     `AgeWeightedSum − Sum·(n − 1)/2`, two price-scale sums each rounded once.
     On a spread of 1e-5 at a level of 100, test_cti.c's cancellation corpus,
     that is about 1e-8 of the coefficient, where ta_CTI.c's shifted running
-    sums meet the C test's 1e-9. The goldens (at 1e-9) and every other leg
-    hold. A shifted age-weighted sum would close the gap; it would be an
-    upstream accumulator (PLAN.md).
+    sums meet the C test's 1e-9. Upstream chose not to add a shifted
+    age-weighted sum (CausalFrames.jl#157, #158): with a running `Count()` as
+    the row number, `Correlation(:count, :x)` folds the cross term as a
+    co-moment from a shift. `CTI(:x; index = :count)` reads that instead, and
+    the port holds the corpus to 1e-9 through it (5.6e-17 measured). The
+    default form keeps `AgeWeightedSum`, so `CTI` needs no extra column, and
+    gives exactly ±1 on an exact line, where the index form lands a few ulps
+    short. The goldens hold both forms.
+  - **The `LINEARREG` slope under an offset.** The same cancellation hits the
+    family's slope, `n·Σk·x − Σk·Σx`: on a spread of 1e-7 of the level it is
+    about 2e-9 of the slope. With `index = :count` the fit reads
+    `Covariance(:count, :x; corrected = false)`, and the slope holds to about
+    1.5e-16 (`test/statistics.jl`, "under an offset"). The line's values are
+    bounded by the rounding of the window's mean at the level either way:
+    about 2e-14 at a level of 100 with `index`, 1e-13 without. `FOSC` keeps
+    only the default form. Its regression leaves out the window's newest bar,
+    so it would downdate the co-moment, and that measured 3–4x better at an
+    offset but up to 60x worse near zero.
   - **Correlation of a flat window.** TA-Lib's `CORREL` gives 0 where either
     series has no spread in the window. CausalFrames' `Correlation` gives `NaN`
     there (0/0). `CORREL` stays CausalFrames only, as `VAR` does with its flat
@@ -1117,7 +1136,8 @@ README rows together, and updates this document where reality differs.
   The extractor now drops a comment's newlines, as C does, so a multi-line
   comment inside a continued `#define` no longer hides the arrays after it
   (test_median.c's and test_kurtosis.c's goldens). CTI's cancellation corpus
-  holds to 1e-8, not 1e-9 (see "Testing"). **Complete.**
+  holds to 1e-8, not 1e-9, in the default form, and to 1e-9 with
+  `index = :count` (CausalFrames.jl#157; see "Testing"). **Complete.**
 - **S12:** TA-Lib 0.8.3's momentum and oscillator additions (12). IBS is a
   bar-local `Last` dependent; CHOP, CHOPTR, ConnorsRSI (`CRSI`), DOSC,
   FisherTransform (`FISHER`), KST, KSTExt, PSO, STC, WaveTrend and
@@ -1239,10 +1259,10 @@ generated from the pinned YAML.
 | `CMF` | `CMF` | S4 | dependent (upstream): row-term `Sum` (shared with `AD`), `Sum` | Group | high, low, close, volume | window: Bars(20) | (one column) |
 | `CORREL` | `Correlation(:a, :b)` | S4 | CausalFrames only: `Correlation` | Group | real0, real1 | window: Bars(30) | (one column) |
 | `EFI` | `EFI` | S4 | new state (`EMAKernel` of the force) | plain | close, volume | period=13, unstable=0 | (one column) |
-| `LINEARREG` | `LinearReg` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
-| `LINEARREG_ANGLE` | `LinearRegAngle` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
-| `LINEARREG_INTERCEPT` | `LinearRegIntercept` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
-| `LINEARREG_SLOPE` | `LinearRegSlope` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
+| `LINEARREG` | `LinearReg` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`; with `index`, `Covariance(corrected=false)`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
+| `LINEARREG_ANGLE` | `LinearRegAngle` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`; with `index`, `Covariance(corrected=false)`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
+| `LINEARREG_INTERCEPT` | `LinearRegIntercept` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`; with `index`, `Covariance(corrected=false)`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
+| `LINEARREG_SLOPE` | `LinearRegSlope` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`; with `index`, `Covariance(corrected=false)`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
 | `MARKETFI` | `MarketFI` | S4 | dependent: `Last` | Group | high, low, volume | any window (bar-local) | (one column) |
 | `NVI` | `NVI` | S4 | new state | plain | close, volume | — | (one column) |
 | `OBV` | `OBV` | S4 | new state (previous close, a `Sum`) | plain | real, volume | — | (one column) |
@@ -1252,7 +1272,7 @@ generated from the pinned YAML.
 | `PVO` | `PVO` | S4 | new state (`PPO`'s, over the volume) | plain | volume | fastperiod=12, slowperiod=26, matype=:ema, unstable=0 | (one column) |
 | `PVT` | `PVT` | S4 | new state (previous close, a `Sum`) | plain | close, volume | — | (one column) |
 | `RVOL` | `RVOL` | S4 | dependent: `Count`, `Sum`, `Last` over n+1 bars | Group | volume | window: Bars(21) (period + 1) | (one column) |
-| `TSF` | `TSF` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
+| `TSF` | `TSF` | S4 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`; with `index`, `Covariance(corrected=false)`, `Sum`, `Count` | Group | real | window: Bars(14) | (one column) |
 | `VWAP` | `VWAP` | S4 | dependent (upstream): row-term `Sum`, `Sum` (no window) | Group | high, low, close, volume | no window (`addsummarycolumns`) | (one column) |
 | `AC` | `AC` | S5 | new state (three `Mean` windows) | plain | high, low | fastperiod=5, slowperiod=34, signalperiod=5 | (one column) |
 | `AO` | `AO` | S5 | new state (two `Mean` windows) | plain | high, low | fastperiod=5, slowperiod=34 | (one column) |
@@ -1343,7 +1363,7 @@ generated from the pinned YAML.
 | `MEDIAN` | `Median(:x)` | S11 | CausalFrames only: `Median` | Group | real | window: Bars(30) | (one column) |
 | `KURTOSIS` | `Kurtosis(:x)` | S11 | CausalFrames only: `Kurtosis` (G2; NaN when flat, as TA-Lib) | Group | real | window: Bars(30) | (one column) |
 | `CG` | `CG` | S11 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count` | Group | real | window: Bars(10) | (one column) |
-| `CTI` | `CTI` | S11 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`, `Variance(corrected=false)` | Group | real | window: Bars(20) | (one column) |
+| `CTI` | `CTI` | S11 | dependent (upstream): `AgeWeightedSum`, `Sum`, `Count`, `Variance(corrected=false)`; with `index`, `Correlation`, `Variance(corrected=false)` | Group | real | window: Bars(20) | (one column) |
 | `BBW` | `BBW` | S11 | dependent: `Mean`, `Std` (no `matype`); new state with `matype` | Group / plain | real | window: Bars(20), nbdevup=2, nbdevdn=2; with `matype`: period=20, unstable=0 | (one column) |
 | `PERCENTB` | `PercentB` | S11 | dependent: `Mean`, `Std`, `Last` (no `matype`); new state with `matype` | Group / plain | real | window: Bars(20), nbdevup=2, nbdevdn=2; with `matype`: period=20, unstable=0 | (one column) |
 | `ALMA` | `ALMA` | S11 | new state (`ALMAKernel`, Gaussian weights over `WindowValues`) | plain | real | period=9, sigma=6, offset=0.85 | (one column) |

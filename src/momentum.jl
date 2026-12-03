@@ -2179,34 +2179,60 @@ CausalFrames.fresh(::CG{C}, ::NamedTuple) where {C} =
 cgvalue(n, s, a) = s == 0 ? -(n + 1) / 2 : -(a + s) / s
 
 """
-    CTI(column::ColumnSpec) -> Summarizer
+    CTI(column::ColumnSpec; index = nothing) -> Summarizer
 
 TA-Lib's `CTI`, Ehlers' correlation trend indicator, in `:{column}_cti`: the
 Pearson correlation of the window's values against a straight line rising with
 time, in [−1, 1]. 1 is a perfectly linear uptrend, −1 a perfectly linear
 downtrend. A flat window gives 0, as TA-Lib does (where `Correlation` gives
-`NaN`), and rounding is clamped into [−1, 1]. It is a dependent over
-CausalFrames' `Count`, `Sum`, `AgeWeightedSum` and `Variance(corrected = false)`
-(Group tier). The value side's spread is the `Variance`, which is measured from
-a shift and so does not cancel on a level; the cross term is
-`Σk·x − Σx·(n − 1)/2`, with `k` a bar's age. TA-Lib's `CTI(period = p)` is
+`NaN`), and rounding is clamped into [−1, 1]. TA-Lib's `CTI(period = p)` is
 `CTI(:x)` under `Bars(p)`.
+
+Without `index`, it is a dependent over CausalFrames' `Count`, `Sum`,
+`AgeWeightedSum` and `Variance(corrected = false)` (Group tier). The value
+side's spread is the `Variance`, which is measured from a shift, but the cross
+term is `Σk·x − Σx·(n − 1)/2`, with `k` a bar's age: two sums rounded at the
+values' scale. On a small spread at a high level it cancels, to about 1e-8 for
+a spread of 1e-5 at a level of 100.
+
+With `index`, a column that numbers the rows (a running `Count()`), the line is
+that column, and `CTI` is a dependent over `Correlation(index, column)` and
+`Variance(column; corrected = false)`, whose co-moments are measured from a
+shift, so it holds to about 1e-16 there:
+
+```julia
+p |> addsummarycolumns(Count()) |>
+    addrollingcolumns((w = Bars(20),), CTI(:close; index = :count))
+```
+
+The index must number every row of the series, so with `key` the `Count` takes
+the same key as the window. It need only be evenly spaced, as the correlation
+does not depend on the line's level or scale. `missing`, NaN and flat windows
+give what the default form gives, but an exact line gives ±1 to within a few
+ulps rather than exactly, as `Correlation` rounds through two square roots.
 
 CausalFrames bakes `corrected` into the state type, so `CTI` cannot share a
 call with a corrected `Std` or `Variance` over the same column.
 
 TA-Lib: `ta_codegen/input/cti/cti.yaml`, `cti.md`.
 """
-struct CTI{C} <: GroupSummarizer end
-CTI(column::ColumnSpec) = withterms(CTI{colname(column)}(), column)
+struct CTI{C,I} <: GroupSummarizer end
+CTI(column::ColumnSpec; index::Union{Nothing,ColumnSpec} = nothing) =
+    index === nothing ? withterms(CTI{colname(column),nothing}(), column) :
+    withterms(CTI{colname(column),colname(index)}(), column, index)
 
-CausalFrames.dependencies(::CTI{C}) where {C} =
+CausalFrames.dependencies(::CTI{C,nothing}) where {C} =
     (Count(), Sum(C), AgeWeightedSum(C), Variance(C; corrected = false))
+CausalFrames.dependencies(::CTI{C,I}) where {C,I} =
+    (Correlation(I, C), Variance(C; corrected = false))
 CausalFrames.emptyvalue(::CTI{C}) where {C} = missings((Symbol(C, :_cti),))
-CausalFrames.fresh(::CTI{C}, ::NamedTuple) where {C} =
+CausalFrames.fresh(::CTI{C,nothing}, ::NamedTuple) where {C} =
     derivedvalue(Symbol(C, :_cti),
         (:count, Symbol(C, :_sum), Symbol(C, :_ageweightedsum), Symbol(C, :_variance)),
         lifted(ctivalue))
+CausalFrames.fresh(::CTI{C,I}, ::NamedTuple) where {C,I} =
+    derivedvalue(Symbol(C, :_cti),
+        (Symbol(I, :_, C, :_correlation), Symbol(C, :_variance)), lifted(cticorr))
 
 # ta_CTI.c against the bar's age, which runs backward in time, so the
 # coefficient is negated. The age side is exact: Σk² − (Σk)²/n = n(n² − 1)/12.
@@ -2220,6 +2246,10 @@ function ctivalue(n, s, a, v)
     ssx > 0 && ssx * ssy > 0 || return zero(spxy / ssy)
     return clamp(-spxy / sqrt(ssx * ssy), -1, 1)
 end
+
+# The correlation against the index, already clamped, or 0 for a flat window
+# (and a single bar), where it is NaN.
+cticorr(r, v) = v > 0 ? r : zero(r)
 
 # ---------------------------------------------------------------------------
 # TA-Lib 0.8.3's momentum and oscillator additions (S12). IBS is a bar-local
@@ -3045,7 +3075,7 @@ end
 function barkernel(s::SqueezeSpec, ::Type{T}) where {T}
     b, k = s.bbperiod, s.kcperiod
     bands = CausalFrames.barwindow(MeanStd(), b, (x = T,))
-    reg = CausalFrames.barwindow(LinearRegFit{:linearreg,:x}(), k, (x = T,))
+    reg = CausalFrames.barwindow(LinearRegFit{:linearreg,:x,nothing}(), k, (x = T,))
     lb = max(b - 1, k, 2 * (k - 1))
     return SqueezeKernel(T(s.nbdev), map(T, s.factors), lb, bands, SMAKernel(T, k),
         SMAKernel(T, k), extremeswindow(k, T), reg, 0, zero(T))

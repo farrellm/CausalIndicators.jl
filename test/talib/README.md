@@ -32,7 +32,9 @@ These files have no file-scope tables at all:
 - [x] `test_linearreg.c`, in part: a direct least-squares fit of every window,
       the internal consistency of the five outputs, the affine identity, the
       constant window, an exact line and the large print leaving no residue
-      (S4). The Wilkinson, ladder and NIST NumAcc legs are in
+      (S4), in both forms (the bar's age, and `index = :count`). An offset leg
+      (spread 1e-7 of the level) holds the `index` slope to 1e-15 against a
+      BigFloat fit (CausalFrames.jl#157). The Wilkinson, ladder and NIST NumAcc legs are in
       `test/reference.jl`, to the C test's error model. The reseed legs test
       TA-Lib's running sums, which CausalFrames' compensated sums replace.
 - [x] `test_mavp.c`: the per-bar oracle (MAVP equals `MA(p)` started at
@@ -251,10 +253,12 @@ fold and are not listed again:
 - [x] `test_cti.c`, in part: the exact goldens over TA_SREF at 1e-12, exact ±1
       on lines, exactly 0 once a window goes flat (three levels, periods 2–60),
       the two-bar sign and the [−1, 1] range. The cancellation corpus (spread
-      1e-5 on 100) holds to 1e-8, not the C test's 1e-9: the cross term is
-      `AgeWeightedSum − Sum·(n − 1)/2`, two sums rounded at price scale
-      (`@test_broken`; PLAN.md). The reseed and long-series legs test
-      ta_CTI.c's shifted running sums.
+      1e-5 on 100) holds to the C test's 1e-9 with `index = :count` over a
+      running `Count()` (CausalFrames.jl#157), and to 1e-8 in the default form,
+      whose cross term `AgeWeightedSum − Sum·(n − 1)/2` is two sums rounded at
+      price scale. The index form also passes the goldens and the flat legs,
+      and lands within 4 eps of ±1 on lines. The reseed and long-series legs
+      test ta_CTI.c's shifted running sums.
 - [x] `test_bbw.c` and `test_percentb.c`: every golden case over the C tests'
       corpora (TA_SREF, its negation and floor, the LCG tick, 1e8, fine, eps
       and 100,500-bar series, the flats, zero, alternating and step series,

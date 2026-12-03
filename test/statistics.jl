@@ -117,6 +117,11 @@ tavar(x, p) = only(foldseries(Variance(:x; corrected = false), (; x); window = B
                 w = Bars(get(p, :optInTimePeriod, 14))
                 (only(foldseries(ctor(:close), data; window = w)),)
             end
+            # The `index` form, over a running `Count` (CausalFrames.jl#157).
+            checkgoldens(fn; accepts = WINDOW, outputs = (:outReal,)) do p, data
+                w = Bars(get(p, :optInTimePeriod, 14))
+                (only(foldindexed(ctor(:close; index = :count), data; window = w)),)
+            end
         end
         checkgoldens("PERCENTRANK"; accepts = WINDOW, outputs = (:outReal,)) do p, data
             w = Bars(get(p, :optInTimePeriod, 100) + 1)
@@ -308,12 +313,15 @@ tavar(x, p) = only(foldseries(Variance(:x; corrected = false), (; x); window = B
         end
     end
 
-    @testset "LINEARREG family (test_linearreg.c)" begin
+    # Both forms: over the bar's age, and with `index` over a running `Count`.
+    @testset "LINEARREG family (test_linearreg.c), $form" for form in (:age, :index)
         y = 100 .+ cumsum(lcgsym(0x11EA4E61, 300))
-        fit(s, x, p) = only(foldseries(s, (; x); window = Bars(p)))
+        fit(s, x, p) =
+            form === :age ? only(foldseries(s(:x), (; x); window = Bars(p))) :
+            only(foldindexed(s(:x; index = :count), (; x); window = Bars(p)))
         for p in (2, 3, 14, 30)
             lr, sl, ic, an, tf = (
-                fit(s(:x), y, p) for s in
+                fit(s, y, p) for s in
                 (LinearReg, LinearRegSlope, LinearRegIntercept,
                     LinearRegAngle, TSF)
             )
@@ -337,14 +345,14 @@ tavar(x, p) = only(foldseries(Variance(:x; corrected = false), (; x); window = B
             # c.
             a, c = 3.5, -1e4
             alr, csl =
-                fit(LinearReg(:x), a .* y .+ c, p), fit(LinearRegSlope(:x), y .+ c, p)
+                fit(LinearReg, a .* y .+ c, p), fit(LinearRegSlope, y .+ c, p)
             @test all(i -> isapprox(alr[i], a * lr[i] + c; rtol = 1e-12), full)
             @test all(i -> isapprox(csl[i], sl[i]; atol = 1e-9), full)
             # A constant window has slope 0 and every value at the level, to the
             # one rounding of the fit itself. Every full window gives the same
             # value, so nothing drifts however far it slides (CausalFrames.jl#94).
             k = fill(1234.5678, 2000)
-            sk, lk, tk = (fit(s(:x), k, p) for s in (LinearRegSlope, LinearReg, TSF))
+            sk, lk, tk = (fit(s, k, p) for s in (LinearRegSlope, LinearReg, TSF))
             @test allequal(skipmissing(sk)) && allequal(skipmissing(lk)) &&
                   allequal(skipmissing(tk))
             @test all(v -> abs(v) <= 1e-13, skipmissing(sk))
@@ -353,13 +361,38 @@ tavar(x, p) = only(foldseries(Variance(:x; corrected = false), (; x); window = B
         end
         # A straight line is fitted exactly.
         line = 7.0 .+ 0.25 .* (0:99)
-        @test all(≈(0.25), skipmissing(fit(LinearRegSlope(:x), line, 10)))
-        @test all(≈(45.0), skipmissing(fit(LinearRegAngle(:x), 7.0 .+ (0:99), 10)))
+        @test all(≈(0.25), skipmissing(fit(LinearRegSlope, line, 10)))
+        @test all(≈(45.0), skipmissing(fit(LinearRegAngle, 7.0 .+ (0:99), 10)))
         # One large print leaves no residue once it has left the window.
         z = copy(y)
         z[100] = 1e12
-        base, spiked = fit(LinearReg(:x), y, 14), fit(LinearReg(:x), z, 14)
+        base, spiked = fit(LinearReg, y, 14), fit(LinearReg, z, 14)
         @test all(i -> isapprox(spiked[i], base[i]; rtol = 1e-12), 114:300)
+    end
+
+    # A spread of 1e-7 of the level: the default form's sums are rounded at
+    # the level, so its slope cancels to about 1e-9; the `index` form's
+    # co-moment is folded from a shift (CausalFrames.jl#157). The line's values
+    # are held to the rounding of the window's mean, in both forms.
+    @testset "LINEARREG family under an offset" begin
+        x = 100 .+ 1e-5 .* cumsum(lcgsym(0x0FF5E7, 400))
+        for p in (6, 14, 30)
+            ref = map(p:length(x)) do i
+                k, y = big.(0:(p-1)), big.(x[(i-p+1):i])
+                kb, yb = sum(k) / p, sum(y) / p
+                m = sum((k .- kb) .* (y .- yb)) / sum((k .- kb) .^ 2)
+                (m, yb + m * (p - 1 - kb), yb - m * kb, yb + m * (p - kb))
+            end
+            for (j, ctor) in enumerate((LinearRegSlope, LinearReg, LinearRegIntercept, TSF))
+                r = getindex.(ref, j)
+                scale = j == 1 ? maximum(abs, r) : 1
+                err(v) = Float64(maximum(abs.(big.(v[p:end]) .- r)) / scale)
+                age = only(foldseries(ctor(:x), (; x); window = Bars(p)))
+                idx = only(foldindexed(ctor(:x; index = :count), (; x); window = Bars(p)))
+                @test err(idx) <= (j == 1 ? 1e-15 : 1e-13)
+                @test err(age) <= (j == 1 ? 1e-8 : 2e-13)
+            end
+        end
     end
 
     @testset "test_correl.c" begin
