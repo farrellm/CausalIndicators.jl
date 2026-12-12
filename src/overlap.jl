@@ -1269,3 +1269,231 @@ function Ichimoku(; high::ColumnSpec = :high, low::ColumnSpec = :low,
         outnames(nothing, name, (:tenkansen, :kijunsen, :senkouspana, :senkouspanb)),
         high, low)
 end
+
+# ---------------------------------------------------------------------------
+# Chande Kroll Stop and ZigZag (S13)
+
+struct CKSPSpec
+    period::Int
+    multiplier::Float64
+    stopperiod::Int
+    unstable::Unstable
+end
+
+mutable struct CKSPKernel{A,W,S,T}
+    const atr::A
+    const extremes::W
+    const stops::S
+    const multiplier::T
+    const lookback::Int
+end
+
+# CKSP's own offset on ATR's id under a level: a stop can rest on a first stop
+# `stopperiod − 1` bars older, whose ATR was that much nearer its seed
+# (ta_CKSP.c).
+autocksp(a, stopperiod) = stopperiod - 1
+
+function barkernel(s::CKSPSpec, ::Type{T}) where {T}
+    u =
+        unstablecount(s.unstable, autowilder, s.period) +
+        unstableoffset(s.unstable, autocksp, s.stopperiod)
+    stops =
+        CausalFrames.barwindow(Extremes{:high,:low}(), s.stopperiod, (high = T, low = T))
+    return CKSPKernel(ATRKernel(T, s.period), extremeswindow(s.period, T), stops,
+        T(s.multiplier), s.period + u + s.stopperiod - 1)
+end
+function CausalFrames.fresh!(k::CKSPKernel)
+    fresh!(k.atr)
+    fresh!(k.extremes)
+    fresh!(k.stops)
+    return k
+end
+
+# ta_CKSP.c: from the ATR's first bar, the first stops are the window's highest
+# high less `multiplier·ATR` and its lowest low plus it (the multiple formed on
+# its own, as TA_MAX − x·TA_ATR); the stops are the highest and the lowest of
+# the last `stopperiod` first stops. The unstable bars only delay the output:
+# TA-Lib seeds the ATR from the first bar whatever they are.
+@inline function barstep!(k::CKSPKernel, h::T, l::T, c::T) where {T}
+    a = k.atr
+    step!(a, h, l, c)
+    update!(k.extremes, (high = h, low = l))
+    nseen(a) > lookback(a) || return nothing
+    hh, ll = value(k.extremes).extremes::Tuple{T,T}
+    band = k.multiplier * a.wilder.prev
+    update!(k.stops, (high = hh - band, low = ll + band))
+    nseen(a) > k.lookback || return nothing
+    return value(k.stops).extremes::Tuple{T,T}
+end
+
+"""
+    ChandeKrollStop(; high = :high, low = :low, close = :close, period = 10,
+                    multiplier = 1.0, stopperiod = 9, unstable = 0, name = :cksp)
+
+TA-Lib's `CKSP`, Chande and Kroll's two-line volatility stop, in
+`:cksp_highstop` and `:cksp_lowstop`. The first stops are the highest high of
+the last `period` bars less `multiplier` times the `period`-bar [`ATR`](@ref),
+and the lowest low plus it; the high stop is the highest of the last
+`stopperiod` first high stops, and the low stop the lowest of the first low
+stops. The lines are named for how they are built: most platforms plot the
+high stop as the short stop and the low stop as the long stop. Neither is
+always above the other. A `stopperiod` of 1 is the Chandelier Exit on both
+sides.
+
+The lookback is `period + stopperiod − 1`, plus `unstable`, the ATR unstable
+period TA-Lib's CKSP inherits, which only delays the output. Under a level it
+adds `stopperiod − 1` bars more, as TA-Lib does. The extremes are
+CausalFrames `Max` and `Min` windows under `CausalFrames.barwindow`.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/cksp/cksp.yaml`, `cksp.md`.
+"""
+function ChandeKrollStop(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, period::Integer = 10, multiplier::Real = 1.0,
+    stopperiod::Integer = 9, unstable::UnstableArg = 0, name::Symbol = :cksp)
+    checkrange("ChandeKrollStop", "period", period, 2, 100_000)
+    checkrange("ChandeKrollStop", "multiplier", multiplier, 0, Inf)
+    checkrange("ChandeKrollStop", "stopperiod", stopperiod, 1, 100_000)
+    s = CKSPSpec(period, multiplier, stopperiod, checkunstable(unstable))
+    return barindicator(s, outnames(nothing, name, (:highstop, :lowstop)), high, low, close)
+end
+
+# ZigZag keeps its own state rather than a `BarIndicator`'s: it emits the pivot
+# bar's `:time`, whose type is the frame's, not the prices'.
+struct ZigZagSummarizer{H,L,Ns} <: Summarizer
+    sensitivity::Float64
+    mintrendlength::Int
+end
+
+"""
+    ZigZag(; high = :high, low = :low, sensitivity = 5, mintrendlength = 1,
+           name = :zigzag)
+
+TA-Lib's `ZIGZAG`, the percent-filter swing state, in `:zigzag_zigzag`,
+`:zigzag_trend` and `:zigzag_pivottime`. It emits not the chart line, which is
+drawn with hindsight, but the causal state it is drawn from, final once
+emitted: the price of the swing extreme being tracked, the trend of the
+current leg (an `Int`, 1 up or −1 down), and the `:time` of the extreme's bar.
+
+A leg reverses when price moves `sensitivity` percent past its extreme (the high
+reaches `extreme·(1 + s)` on a down leg, the low `extreme·(1 − s)` on an up
+leg) and at least `mintrendlength` bars have passed since the extreme's bar;
+otherwise a new extreme extends it. Reversal is tested before extension, and a
+tie extends, moving the pivot's time but not its price. The first bar seeds a
+down leg at its low, so the first reversal is upward. A pivot is confirmed on
+the bar where the trend changes, and it is the previous bar's extreme and time;
+the last pivot is still open. The input must be positive.
+
+TA-Lib emits the pivot's absolute index into its input array instead, which
+would change with where the context starts and how keys interleave. The time
+maps back to it exactly, and it is constant along a leg as the index is.
+
+The lookback is `mintrendlength`. It is path-dependent: the first bar it sees
+is the seed, so no `warmup` makes it split-invariant, and a key restarts it. It
+is a plain summarizer (no `combine!`), so it belongs under `addsummarycolumns`.
+A bar with the high or low `missing` leaves the state unchanged and emits
+`missing`.
+
+TA-Lib: `ta_codegen/input/zigzag/zigzag.yaml`, `zigzag.md`.
+"""
+function ZigZag(; high::ColumnSpec = :high, low::ColumnSpec = :low, sensitivity::Real = 5,
+    mintrendlength::Integer = 1, name::Symbol = :zigzag)
+    checkrange("ZigZag", "sensitivity", sensitivity, 0, 100)
+    checkrange("ZigZag", "mintrendlength", mintrendlength, 1, 100_000)
+    Ns = outnames(nothing, name, (:zigzag, :trend, :pivottime))
+    s = ZigZagSummarizer{colname(high),colname(low),Ns}(sensitivity, mintrendlength)
+    return withterms(s, high, low)
+end
+
+mutable struct ZigZagState{H,L,Ns,T,TT} <: SummarizerState
+    const up::T
+    const dn::T
+    const mintrendlength::Int
+    n::Int
+    trend::Int
+    pivot::T
+    pivottime::Union{Nothing,TT}
+    barssince::Int
+    out::Bool
+end
+
+CausalFrames.emptyvalue(::ZigZagSummarizer{H,L,Ns}) where {H,L,Ns} = missings(Ns)
+
+function CausalFrames.fresh(s::ZigZagSummarizer{H,L,Ns}, intypes::NamedTuple) where {H,L,Ns}
+    T = pricetype(intypes, (H, L))
+    TT = nonmissingtype(intypes.time)
+    # ta_ZIGZAG.c: percent in, each factor rounded once.
+    sens = T(s.sensitivity) / 100
+    return ZigZagState{H,L,Ns,T,TT}(1 + sens, 1 - sens, s.mintrendlength, 0, -1,
+        zero(T), nothing, 0, false)
+end
+CausalFrames.fresh(st::ZigZagState{H,L,Ns,T,TT}) where {H,L,Ns,T,TT} =
+    ZigZagState{H,L,Ns,T,TT}(st.up, st.dn, st.mintrendlength, 0, -1, zero(T), nothing, 0,
+        false)
+function CausalFrames.fresh!(st::ZigZagState{H,L,Ns,T}) where {H,L,Ns,T}
+    st.n = 0
+    st.trend = -1
+    st.pivot = zero(T)
+    st.pivottime = nothing
+    st.barssince = 0
+    st.out = false
+    return st
+end
+
+@inline function CausalFrames.update!(st::ZigZagState{H,L,Ns,T}, row) where {H,L,Ns,T}
+    st.out = false
+    h = row[H]
+    ismissing(h) && return nothing
+    l = row[L]
+    ismissing(l) && return nothing
+    zigzagstep!(st, convert(T, h), convert(T, l), row.time)
+    st.out = st.n > st.mintrendlength
+    return nothing
+end
+
+# ta_ZIGZAG.c's step: the first bar seeds a down leg at its low; after it, a
+# reversal past the threshold once the gate allows, else an extension on a tie
+# or a new extreme, the extreme kept by a select as TA-Lib keeps it.
+@inline function zigzagstep!(st::ZigZagState{H,L,Ns,T}, h::T, l::T, t) where {H,L,Ns,T}
+    if (st.n += 1) == 1
+        st.trend = -1
+        st.pivot = l
+        st.pivottime = t
+        st.barssince = 0
+        return nothing
+    end
+    st.barssince += 1
+    p = st.pivot
+    if st.trend == -1
+        if h >= p * st.up && st.barssince >= st.mintrendlength
+            st.trend = 1
+            st.pivot = h
+            st.pivottime = t
+            st.barssince = 0
+        else
+            ext = l <= p
+            st.pivot = p < l ? p : l
+            ext && (st.pivottime = t; st.barssince = 0)
+        end
+    else
+        if l <= p * st.dn && st.barssince >= st.mintrendlength
+            st.trend = -1
+            st.pivot = l
+            st.pivottime = t
+            st.barssince = 0
+        else
+            ext = h >= p
+            st.pivot = p > h ? p : h
+            ext && (st.pivottime = t; st.barssince = 0)
+        end
+    end
+    return nothing
+end
+
+@inline function CausalFrames.value(st::ZigZagState{H,L,Ns,T,TT}) where {H,L,Ns,T,TT}
+    V = Tuple{Union{Missing,T},Union{Missing,Int},Union{Missing,TT}}
+    st.out || return NamedTuple{Ns,V}((missing, missing, missing))
+    return NamedTuple{Ns,V}((st.pivot, st.trend, st.pivottime::TT))
+end

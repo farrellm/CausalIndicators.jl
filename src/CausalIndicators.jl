@@ -27,7 +27,8 @@ export MA, EMA, RMA, DEMA, TEMA, TRIMA, KAMA, T3, HMA, ZLEMA, MAVP, WMA, VWMA,
     HTDCPeriod, HTDCPhase, HTPhasor, HTSine, HTTrendline, HTTrendMode, MAMA,
     ALMA, VIDYA, McGinley, FRAMA, Ichimoku, BBW, PercentB, CG, CTI,
     IBS, CHOP, CHOPTR, ConnorsRSI, DOSC, FisherTransform, KST, KSTExt, PSO, STC, WaveTrend,
-    SqueezeMomentum
+    SqueezeMomentum,
+    RogersSatchell, SwingIndex, ASI, RVIR, ChandeKrollStop, EMV, KVO, ZigZag
 
 include("kernels/common.jl")
 include("kernels/ema.jl")

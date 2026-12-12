@@ -329,6 +329,47 @@ The S12 files, in `test/momentum083.jl`:
       nbdev 0 and the short series. The composition legs restate TA-Lib's own
       calls.
 
+The S13 files, in `test/swing083.jl`:
+
+- [x] `test_rogerssatchell.c`: the 60-digit goldens at 1e-13 (the drift-only
+      row exactly 0), the annualization as a factor bit for bit (0 gives 0),
+      the drift-only bars exactly 0 and the only zeros at n = 1, the refused
+      annualizations (NaN included), and the rebuild legs: all-flat and
+      drift-only windows exactly 0, the shock, the negative window sum, and
+      every bar to 1e-12 of a fresh sum. CausalFrames' windowed `Mean` is
+      compensated, so these hold without TA-Lib's rebuild, and the legs that
+      pin the rebuild's own bits (and the composite over TA_SUM) compare to
+      the fresh sum instead. The guard legs (a bad price is a flat bar, bit
+      for bit) and the inconsistent bar are ported. TA-Lib's upper limit on
+      the annualization (`TA_REAL_MAX`) is unbounded here, as elsewhere.
+- [x] `test_si.c`: Wilder's book examples and sheet, trading-signals' SI bits
+      (ASI's to 1e-12: it is a compensated total here), ASI as +0.0 then the
+      total of SI from any start, the degenerate bars with the sign of zero,
+      the one-ulp range, the flat run, the limit move's range and scale, the
+      sub-range slice and path dependence. The stream and aliasing legs have
+      no counterpart.
+- [x] `test_rvir.c`: trading-signals' and pandas' goldens, the average of RVI
+      over the highs and lows bit for bit on the whole grid, RVI itself where
+      high equals low (unstable 0, 2 and 4), the quarter-point census at
+      period 1 and the flat 50s. The TA_STDDEV/TA_RMA differential is RVI's
+      own test (test_rvi.c), which the composite rests on.
+- [x] `test_cksp.c`: the composition over ATR and the extremes bit for bit at
+      unstable 0 and 7, the lookback, a zero multiplier as one window of
+      p + q − 1 bars, the flat series and pandas' goldens at 1e-14.
+- [x] `test_emv.c`: the composition (one bar bit for bit, the window mean to
+      1e-12, as this mean is compensated), the reference rows, Achelis and
+      LEAN, trading-signals' degenerate bits, the underflowing box and the
+      lookback.
+- [x] `test_kvo.c`: the 60-digit goldens, fast = slow exactly 0, the swap
+      negating bit for bit, the built tie series and its goldens, and the
+      lookback under unstable periods.
+- [x] `test_zigzag.c`: talipp's pivot lists (through the C test's bridge),
+      LEAN's per-bar table, reversal before extension, ties, the lookback and
+      the seed counted toward the first gate, path dependence (TA-Lib's
+      later start seeds `m` bars before it), the sensitivity edges, the
+      refused zero trend length and the exact threshold. The gate leg checks
+      the C test's own table, and aliasing has no counterpart.
+
 Not ported, being out of scope:
 
 - `test_div_zero.c` covers `DIV`, an element-wise operator

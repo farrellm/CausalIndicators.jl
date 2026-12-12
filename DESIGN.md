@@ -49,9 +49,9 @@ re-folds every window from a fresh state, a cold start per window.
 
 **In scope:** every function of the pinned TA-Lib except the element-wise math
 ones. TA-Lib 0.8.1's 182 (121 indicators plus 61 candlestick patterns) and the
-23 of TA-Lib 0.8.3's additions that S11 and S12 land are implemented, and all
-205 are listed under "Name table". The other 13 of the 36 that 0.8.3 adds land
-in stages S13 and S14 (see "Staging").
+31 of TA-Lib 0.8.3's additions that S11 to S13 land are implemented, and all
+213 are listed under "Name table". The other 5 of the 36 that 0.8.3 adds land
+in stage S14 (see "Staging").
 
 **Non-goals.**
 
@@ -155,6 +155,9 @@ table records which:
    - `BBW` and `PercentB` without `matype` read what `BollingerBands()` reads,
      and `PercentB` also `Last`.
    - `IBS` reads `Last` of the high, low and close.
+   - `RogersSatchell` reads the `Mean` of the row term
+     `:rogerssatchell_term`, and `SwingIndex` `First` of the open and close
+     and `Last` of all four over `Bars(2)`, as `TRange` does.
 3. **Move it into CausalFrames.** If an indicator needs a *generic* accumulator
    or operator that CausalFrames lacks, it is first added to CausalFrames as a
    prerequisite PR, with its own tests, docs and DESIGN.md entry. The indicator
@@ -328,7 +331,8 @@ i. **`Skewness(column)` and `Kurtosis(column)`** (#138), exported dependents
   Hilbert family's 6–50-bar cycle clamp, `HTTrendMode`'s 1.5% threshold). The
   docstrings of the indicators concerned say so, through a shared paragraph.
 - **One row is one bar.** Indicators never look at `:time` except through the
-  transform folding them. Bars come from anywhere, whether a bar file, or
+  transform folding them, and `ZigZag`, which emits a bar's time as its
+  pivot. Bars come from anywhere, whether a bar file, or
   `intervalize`/`summarizecycles` over ticks, as in the example above. Under
   `addsummarycolumns`, rows sharing a timestamp are distinct bars. Under a
   `Bars` window they share a window (see (b)). With `key`, each key has its own
@@ -382,6 +386,12 @@ i. **`Skewness(column)` and `Kurtosis(column)`** (#138), exported dependents
     convert between the two.
   - `SuperTrend`'s trend emits `Int` 1 (up) or −1 (down).
   - `HTTrendMode` emits `Int` 1 (trend) or 0 (cycle).
+  - `ZigZag`'s trend emits `Int` 1 (up leg) or −1 (down leg), and its pivot
+    is the pivot bar's `:time` (`:zigzag_pivottime`, the frame's time type),
+    not TA-Lib's absolute `outPivotIdx`: a time is constant along a leg, as
+    the index is, but does not move with where the context starts or with
+    how a keyed frame interleaves. The tests map one to the other through the
+    bar times.
 
 ## Semantics
 
@@ -420,6 +430,9 @@ given parameters.
     a copy that it still delays, as `TA_VIDYA` does; `MA`'s period 1 is not
     delayed. `BBW` and `PercentB` with `matype` inherit the dispatched type's,
     as `BollingerBands` does.
+  - S13's `RVIR` inherits RVI's, `ChandeKrollStop` ATR's and `KVO` EMA's
+    (its three averages share one anchor, so EMA's count at the longest
+    period). For `ChandeKrollStop` and `KVO` it only delays the output.
   - One keyword sets them all, as `TA_FUNC_UNST_ALL` does.
   - For the chained EMAs (`DEMA`, `TEMA`, `MACD`, `TRIX`, `SMI`, `TSI`) the inherited period
     changes the values, not only the first bar: each EMA stage passes its
@@ -440,8 +453,9 @@ given parameters.
     from `ta_codegen/input/helpers/auto_stabilization.c` and each lookback:
     `autoema`, `autowilder`, `autoratio`, `autoadx`, `autokama`, `autot3`,
     `autoha`, `autohilbert`, `autohttrend`, `automama`, `autovidya`,
-    `automcgd`, `autoframa`, `autofisher`, `autostc` and ADOSC's offset
-    `autoadosc`. `:vidya` as an
+    `automcgd`, `autoframa`, `autofisher`, `autostc` and the offsets
+    `autoadosc` (ADOSC's), `autocksp` (CKSP's on ATR's id: a stop rests on one
+    `stopperiod − 1` bars older) and `autokvo` (KVO's on EMA's id). `:vidya` as an
     `matype` resolves VIDYA's at `TA_MA`'s CMO period.
   - It resolves at construction (`barkernel`, `MAKernel`), so the per-row path
     is the same as under a count. Every kernel resolves its own id at its own
@@ -452,8 +466,9 @@ given parameters.
     `matype` resolves through `MAKernel`, so `MA(; matype = :ema)` under
     `:auto4` drops what `TA_MA` does.
   - `ADOSC` adds its own offset on top of EMA's (`TA_GLOBALS_UNSTABLE_OFFSET`):
-    what its two EMAs, seeded on one value, can cancel. Under a count the
-    offset is 0, as in TA-Lib.
+    what its two EMAs, seeded on one value, can cancel. `ChandeKrollStop` and
+    `KVO` add theirs in the same way. Under a count the offset is 0, as in
+    TA-Lib.
   - A count is still one number for every id, as `TA_FUNC_UNST_ALL` sets it;
     a level gives each id its own count.
   - **Limits.** TA-Lib's spec states where a level is a target and not a
@@ -565,6 +580,8 @@ The name table's "Tier" column records it.
     `CTI` with `index`, `Correlation` and `Variance`)
   - `BBW` and `PercentB` without `matype`, as `BollingerBands(:x)`
   - `IBS` (`Last`), bar-local
+  - `RogersSatchell` (`Mean` of a row term) and `SwingIndex` (`First`/`Last`
+    under `Bars(2)`, as `TRange`)
 
   By the no-duplication rule, each of these is a CausalFrames summarizer or a
   dependent over CausalFrames accumulators. A dependent is automatically a
@@ -590,8 +607,11 @@ The name table's "Tier" column records it.
     previous close, and `lag` shifts by time, not by a bar), `ConnorsRSI`,
     `DOSC`, `FisherTransform`, `KST`, `KSTExt`, `PSO`, `STC`, `WaveTrend` and
     `SqueezeMomentum`, recursions or windows over derived series
+  - S13's `RVIR` (two `RVI` legs), `ChandeKrollStop` (ATR and two levels of
+    extremes), `EMV` (the previous midpoint) and `KVO` (the trend and its
+    cumulative range)
   - path-dependent states: `SAR`, `SARExt`, `SuperTrend`, `OBV`, `PVT`, `NVI`,
-    `PVI`, `ADOSC`, `WAD`
+    `PVI`, `ADOSC`, `WAD`, `ASI`, `ZigZag`
   - indicators that feed a per-row term needing the previous bar into a window
     or a recursion: `RSI`/`CMO`, `ATR`/`NATR`, the ±DM/±DI/DX/ADX family, `CVI`,
     `MassIndex`, `RVI`, `KeltnerChannels`, `MFI`, `ULTOSC`, `Beta` returns,
@@ -705,7 +725,7 @@ window, which is rarely what a recursive indicator wants. Its docstring says so.
       unstable period).
     - Every kernel copies its input at period 1 (TA-Lib's
       `period1_identity`).
-  - Every plain indicator but `MAVP` is one summarizer, `BarIndicator` (in
+  - Every plain indicator but `MAVP` and `ZigZag` is one summarizer, `BarIndicator` (in
     `src/barindicator.jl`). It reads the input columns, skips a bar with any
     `missing`, and steps a per-indicator kernel built from an immutable spec
     by `barkernel(spec, T)`. The kernel's `barstep!` returns the outputs, or
@@ -715,7 +735,8 @@ window, which is rarely what a recursive indicator wants. Its docstring says so.
     `src/shared.jl`): `Sums` (the window sums of several columns), `Extremes`
     (the highest high and lowest low) and `Firsts` (several delayed values).
     `MAVP` keeps its own state, because a `missing` period must still step
-    its averages.
+    its averages, and `ZigZag` its own, because it reads the bar's `:time`
+    and types its pivot output from the schema's time type.
   - `CandleKernel` and its `CandleAverage`s (S7, `src/kernels/candle.jl`):
     the bars and thresholds a candlestick pattern reads back.
     - TA-Lib compares a candle part with `factor` times the average of the
@@ -818,7 +839,7 @@ window, which is rarely what a recursive indicator wants. Its docstring says so.
 | `src/CausalIndicators.jl` | module, includes, exports |
 | `src/kernels/*.jl` | `EMAKernel`, `WilderKernel`, `SMAKernel`, `MAKernel`, `ERKernel`, `CMOUKernel`, `VIDYAKernel`, `ALMAKernel`, `GainLossKernel`, `FastKKernel`, `ATRKernel`, `DMKernel`, `HilbertKernel`, `MAMAKernel`, `CandleKernel` (with `CandleSettings`) |
 | `src/shared.jl` | the dependent states, the internal window dependents, argument checks, output names, docstring paragraphs |
-| `src/barindicator.jl` | `BarIndicator`, the plain summarizer behind every plain indicator but `MAVP` |
+| `src/barindicator.jl` | `BarIndicator`, the plain summarizer behind every plain indicator but `MAVP` and `ZigZag` |
 | `src/overlap.jl` | moving averages and bands |
 | `src/momentum.jl` | momentum indicators |
 | `src/volatility.jl` | volatility indicators |
@@ -1147,6 +1168,17 @@ README rows together, and updates this document where reality differs.
   `char` arrays, and keeps a hex literal's trailing `f` digit (test_crsi.c's
   bit goldens, test_sqzmom.c's level strings). It needed no upstream
   addition. **Complete.**
+- **S13:** TA-Lib 0.8.3's volatility, volume and swing-state additions (8).
+  RogersSatchell (`ROGERSSATCHELL`, the `Mean` of a row term) and SwingIndex
+  (`SI`, over `Bars(2)`) are Group dependents; ASI, RVIR, ChandeKrollStop
+  (`CKSP`), EMV, KVO and ZigZag are plain. CKSP and KVO add their own
+  Auto-Stabilization offsets on ATR's and EMA's ids. ZigZag emits its pivot
+  as the pivot bar's `:time` and seeds on the first row of each key's
+  context, as ASI does; it keeps its own state rather than a `BarIndicator`.
+  RogersSatchell's all-flat windows read exactly 0 without TA-Lib's rebuild,
+  CausalFrames' windowed sums leaving no residue. ASI is a compensated total,
+  so trading-signals' bits hold for SI and ASI's to 1e-12. It needed no
+  upstream addition. **Complete.**
 
 A stage PR may find that an indicator can claim a stronger tier, or needs
 another upstream addition. It then amends the name table and "Upstream
@@ -1158,7 +1190,7 @@ None. Registering CausalFrames was decided against (see S0′).
 
 ## Name table
 
-All 205 implemented TA-Lib functions: 0.8.1's 182, S11's 11 and S12's 12. The table is
+All 213 implemented TA-Lib functions: 0.8.1's 182, S11's 11, S12's 12 and S13's 8. The table is
 generated from the pinned YAML.
 
 - **Relation** is the no-duplication resolution:
@@ -1383,3 +1415,11 @@ generated from the pinned YAML.
 | `STC` | `STC` | S12 | new state (`MACDLineKernel`, two `Max`/`Min` windows) | plain | real | fastperiod=23, slowperiod=50, cycleperiod=10, unstable=0 | (one column) |
 | `WAVETREND` | `WaveTrend` | S12 | new state (three `EMAKernel`s, `SMAKernel`) | plain | high, low, close | channelperiod=10, averageperiod=21, signalperiod=4, unstable=0 | wt1, wt2 |
 | `SQZMOM` | `SqueezeMomentum` | S12 | new state (`Mean`/`Std`, `Mean`, `Max`/`Min` windows, `LinearReg` window) | plain | high, low, close | bbperiod=20, nbdev=2, kcperiod=20, factorwide=2, factornormal=1.5, factornarrow=1 | momentum, squeeze (`Int`) |
+| `ROGERSSATCHELL` | `RogersSatchell` | S13 | dependent (upstream): `Mean` of a row term | Group | open, high, low, close | window: Bars(10); annualization=252 | (one column) |
+| `SI` | `SwingIndex` | S13 | dependent: `First`, `Last` | Group | open, high, low, close | window: Bars(2) (fixed); limitmove=3 | (one column) |
+| `ASI` | `ASI` | S13 | new state (running total of SI) | plain | open, high, low, close | limitmove=3 | (one column) |
+| `RVIR` | `RVIR` | S13 | new state (two RVI kernels, on the high and the low) | plain | high, low | period=14, stddevperiod=10, unstable=0 | (one column) |
+| `CKSP` | `ChandeKrollStop` | S13 | new state (`ATRKernel`, two levels of `Max`/`Min` windows) | plain | high, low, close | period=10, multiplier=1, stopperiod=9, unstable=0 | highstop, lowstop |
+| `EMV` | `EMV` | S13 | new state (previous midpoint, `SMAKernel`) | plain | high, low, volume | period=14, volumedivisor=10000 | (one column) |
+| `KVO` | `KVO` | S13 | new state (trend, cumulative range, three `EMAKernel`s) | plain | high, low, close, volume | fastperiod=34, slowperiod=55, signalperiod=13, unstable=0 | kvo, signal |
+| `ZIGZAG` | `ZigZag` | S13 | new state | plain | high, low | sensitivity=5, mintrendlength=1 | zigzag, trend (`Int`), pivottime (the time type) |

@@ -3169,3 +3169,125 @@ function SqueezeMomentum(; high::ColumnSpec = :high, low::ColumnSpec = :low,
     return barindicator(s, outnames(nothing, name, (:momentum, :squeeze)), high, low,
         close)
 end
+
+# ---------------------------------------------------------------------------
+# Wilder's Swing Index and its running total (S13)
+
+# Wilder's Swing Index of the bar `o, h, l, c` against the previous bar's open
+# `po` and close `pc`, at the limit move `limit`, in ta_SI.c's operation order:
+# Wilder's three cases of R are one max, since the range is the sum or the
+# difference of the two moves from the previous close; 0 where R is exactly 0.
+# The maxes are C's (`cmax`, kernels/candle.jl).
+@inline function swingindex(po, pc, o, h, l, c, limit)
+    body = c - o
+    prevbody = pc - po
+    n = c - pc
+    n += 0.5 * body
+    n += 0.25 * prevbody
+    up = abs(h - pc)
+    dn = abs(l - pc)
+    rg = abs(h - l)
+    k = cmax(up, dn)
+    r = cmax(up - 0.5 * dn, dn - 0.5 * up)
+    r = cmax(r, rg)
+    r += 0.25 * abs(prevbody)
+    return r == 0 ? zero(r) : 50 * (n / r) * (k / limit)
+end
+
+struct SwingIndexFormula{M} end
+@inline (::SwingIndexFormula{M})(po, pc, o, h, l, c) where {M} =
+    swingindex(po, pc, o, h, l, c, M)
+
+"""
+    SwingIndex(; open = :open, high = :high, low = :low, close = :close,
+               limitmove = 3.0) -> Summarizer
+
+TA-Lib's `SI`, Wilder's Swing Index, in `:si`: each bar rated against the bar
+before it from both bars' open and close and its own high and low, signed by
+the direction of the swing and scaled by `limitmove`, the largest one-bar move
+the market allows, in price units. It stays in [−100, 100] while every move is
+within the limit, and it is not clamped beyond it. A bar with no range against
+the previous bar gives 0. Wilder rounds each value to a whole number when
+working by hand; the output is not rounded.
+
+It is a dependent over `First` of the open and close and `Last` of all four
+prices (Group tier), so it must run under `Bars(2)`, where `First` is the
+previous bar, as for [`TRange`](@ref). TA-Lib's lookback of 1 is the window's
+partial-window rule.
+
+TA-Lib: `ta_codegen/input/si/si.yaml`, `si.md`.
+"""
+struct SwingIndex{O,H,L,C,M} <: GroupSummarizer end
+function SwingIndex(; open::ColumnSpec = :open, high::ColumnSpec = :high,
+    low::ColumnSpec = :low, close::ColumnSpec = :close, limitmove::Real = 3.0)
+    checklimitmove("SwingIndex", limitmove)
+    O, H, L, C = colname(open), colname(high), colname(low), colname(close)
+    return withterms(SwingIndex{O,H,L,C,Float64(limitmove)}(), open, high, low, close)
+end
+
+function checklimitmove(fn, limitmove)
+    checkrange(fn, "limitmove", limitmove, 1e-8, Inf)
+    return Float64(limitmove)
+end
+
+CausalFrames.dependencies(::SwingIndex{O,H,L,C}) where {O,H,L,C} =
+    (First(O), First(C), Last(O), Last(H), Last(L), Last(C))
+CausalFrames.emptyvalue(::SwingIndex) = (; si = missing)
+CausalFrames.fresh(::SwingIndex{O,H,L,C,M}, ::NamedTuple) where {O,H,L,C,M} =
+    derivedvalue(:si,
+        (Symbol(O, :_first), Symbol(C, :_first), map(lastname, (O, H, L, C))...),
+        lifted(SwingIndexFormula{M}()))
+
+struct ASISpec
+    limitmove::Float64
+end
+
+mutable struct ASIKernel{S,T}
+    const total::S
+    const limitmove::T
+    n::Int
+    prevopen::T
+    prevclose::T
+end
+
+barkernel(s::ASISpec, ::Type{T}) where {T} =
+    (t = seedsum(T); ASIKernel{typeof(t),T}(t, T(s.limitmove), 0, zero(T), zero(T)))
+function CausalFrames.fresh!(k::ASIKernel{S,T}) where {S,T}
+    fresh!(k.total)
+    k.n = 0
+    k.prevopen = k.prevclose = zero(T)
+    return k
+end
+
+# ta_ASI.c: 0 on the first bar, then the running total of each bar's Swing
+# Index against the bar before, as a CausalFrames compensated `Sum`.
+@inline function barstep!(k::ASIKernel, o::T, h::T, l::T, c::T) where {T}
+    if (k.n += 1) > 1
+        seedadd!(k.total, swingindex(k.prevopen, k.prevclose, o, h, l, c, k.limitmove))
+    end
+    k.prevopen, k.prevclose = o, c
+    return (seedtotal(k.total),)
+end
+
+"""
+    ASI(; open = :open, high = :high, low = :low, close = :close, limitmove = 3.0,
+        name = :asi)
+
+TA-Lib's `ASI`, Wilder's Accumulative Swing Index, in `:asi`: 0 on the first
+bar, then the running total of [`SwingIndex`](@ref) at the same `limitmove`.
+Only its shape carries meaning, not its level: Wilder draws trendlines and
+breakouts on it as on a price chart. The total is a CausalFrames compensated
+`Sum`, so it agrees with TA-Lib's plain running sum to rounding.
+
+It is path-dependent: it is anchored at the first bar it sees, so no `warmup`
+makes it split-invariant, and a key restarts it. It is a plain summarizer (no
+`combine!`), so it belongs under `addsummarycolumns`, with lookback 0. A bar
+with any input `missing` leaves the state unchanged and emits `missing`.
+
+TA-Lib: `ta_codegen/input/asi/asi.yaml`, `asi.md`.
+"""
+function ASI(; open::ColumnSpec = :open, high::ColumnSpec = :high, low::ColumnSpec = :low,
+    close::ColumnSpec = :close, limitmove::Real = 3.0, name::Symbol = :asi)
+    s = ASISpec(checklimitmove("ASI", limitmove))
+    return barindicator(s, (name,), open, high, low, close)
+end
