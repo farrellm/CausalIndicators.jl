@@ -57,8 +57,8 @@ end
         # The rejected sets are only tested through checkgoldens, so a golden
         # read any other way would drop its sweep silently. This file runs last.
         goldens = Set(replace.(readdir(joinpath(TESTDIR, "golden")), ".csv.gz" => ""))
-        # TA-Lib 0.8.1's 182, S11's 11 and S12's 12.
-        @test length(goldens) == 205
+        # TA-Lib 0.8.1's 182, S11's 11, S12's 12 and S13's 8.
+        @test length(goldens) == 213
         @test setdiff(goldens, CHECKED_GOLDENS) == Set{String}()
     end
 

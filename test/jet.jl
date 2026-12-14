@@ -1,6 +1,6 @@
 # Targeted JET checks: every kernel's per-bar path must be free of runtime
 # dispatch, including the CausalFrames barwindows embedded in the window
-# kernels, and so must every plain state's update! (S1 to S7, S11, S12).
+# kernels, and so must every plain state's update! (S1 to S7, S11 to S13).
 
 using JET
 
@@ -62,6 +62,13 @@ using JET
         st = fresh(s, S2_INTYPES)
         JET.@test_opt CausalFrames.update!(st, row)
         JET.@test_opt CausalFrames.update!(st, merge(row, (close = missing,)))
+        JET.@test_opt CausalFrames.value(st)
+    end
+    # ZigZag reads the bar's time.
+    for s in vcat(PLAIN_S13, ZIGZAG_S13)
+        st = fresh(s, merge((time = Int,), S2_INTYPES))
+        JET.@test_opt CausalFrames.update!(st, row)
+        JET.@test_opt CausalFrames.update!(st, merge(row, (high = missing,)))
         JET.@test_opt CausalFrames.value(st)
     end
 end

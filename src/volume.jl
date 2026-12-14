@@ -463,3 +463,174 @@ PVO(; volume::ColumnSpec = :volume, fastperiod::Integer = 12, slowperiod::Intege
     matype::Symbol = :ema, unstable::UnstableArg = 0, name::Symbol = :pvo) =
     priceoscillator("PVO", :ppo, volume, fastperiod, slowperiod, matype, unstable, name;
         prefix = false)
+
+# ---------------------------------------------------------------------------
+# Ease of Movement and the Klinger Volume Oscillator (S13)
+
+struct EMVSpec
+    period::Int
+    divisor::Float64
+end
+
+mutable struct EMVKernel{S,T}
+    const sma::S
+    const divisor::T
+    n::Int
+    prevmid::T
+end
+
+barkernel(s::EMVSpec, ::Type{T}) where {T} =
+    (m = SMAKernel(T, s.period); EMVKernel{typeof(m),T}(m, T(s.divisor), 0, zero(T)))
+function CausalFrames.fresh!(k::EMVKernel{S,T}) where {S,T}
+    fresh!(k.sma)
+    k.n = 0
+    k.prevmid = zero(T)
+    return k
+end
+
+# ta_EMV.c: the midpoint's move from the previous bar over the box ratio
+# `(volume/divisor)/(high − low)`, 0 for a bar with no range or no box ratio
+# (exact tests: the scale follows the volume), averaged over `period` bars. The
+# next bar still measures its move from that bar's midpoint.
+@inline function barstep!(k::EMVKernel, h::T, l::T, v::T) where {T}
+    mid = (h + l) / 2
+    prev = k.prevmid
+    k.prevmid = mid
+    (k.n += 1) == 1 && return nothing
+    rg = h - l
+    raw = zero(T)
+    if rg != 0
+        box = (v / k.divisor) / rg
+        box != 0 && (raw = (mid - prev) / box)
+    end
+    m = step!(k.sma, raw)
+    ismissing(m) && return nothing
+    return (m,)
+end
+
+"""
+    EMV(; high = :high, low = :low, volume = :volume, period = 14,
+        volumedivisor = 10000, name = :emv)
+
+TA-Lib's `EMV`, Arms' Ease of Movement, in `:emv`: each bar's move of the
+midpoint `(high + low)/2` from the previous bar's, over the box ratio
+`(volume/volumedivisor)/(high − low)`, averaged over the last `period` bars. A
+bar with no range or no volume contributes 0, and the next bar still measures
+its move from it. The sign follows the midpoint's move; the level scales with
+the volume and `volumedivisor`, so it compares only within one instrument at
+one divisor. `period = 1` gives the one-bar values. The lookback is `period`.
+The average is a CausalFrames `Mean` under `CausalFrames.barwindow`.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+TA-Lib: `ta_codegen/input/emv/emv.yaml`, `emv.md`.
+"""
+function EMV(; high::ColumnSpec = :high, low::ColumnSpec = :low,
+    volume::ColumnSpec = :volume, period::Integer = 14, volumedivisor::Real = 10000,
+    name::Symbol = :emv)
+    checkrange("EMV", "period", period, 1, 100_000)
+    checkrange("EMV", "volumedivisor", volumedivisor, 1, Inf)
+    return barindicator(EMVSpec(period, volumedivisor), (name,), high, low, volume)
+end
+
+struct KVOSpec
+    fastperiod::Int
+    slowperiod::Int
+    signalperiod::Int
+    unstable::Unstable
+end
+
+mutable struct KVOKernel{E,T}
+    const fast::E
+    const slow::E
+    const signal::E
+    const lookback::Int
+    n::Int
+    prevhlc::T
+    prevdm::T
+    prevtrend::T
+    cm::T
+end
+
+# KVO's offset on EMA's id under a level: an EMA's count at more e-folds, at the
+# longest period, less EMA's own (ta_auto_stabilization_kvo).
+autokvo(a, longest) =
+    autoema(AutoLevel((4 * a.K + 23) ÷ 3, a.X), longest) - autoema(a, longest)
+
+# The three averages seed on one bar, so EMA's lookback at the longest period
+# covers them, after the anchor bar; under a level KVO adds its own offset.
+function barkernel(s::KVOSpec, ::Type{T}) where {T}
+    p = max(s.fastperiod, s.slowperiod, s.signalperiod)
+    lb = p + unstablecount(s.unstable, autoema, p) + unstableoffset(s.unstable, autokvo, p)
+    z = zero(T)
+    return KVOKernel(adoscema(T, s.fastperiod), adoscema(T, s.slowperiod),
+        adoscema(T, s.signalperiod), lb, 0, z, z, one(T), z)
+end
+function CausalFrames.fresh!(k::KVOKernel{E,T}) where {E,T}
+    fresh!(k.fast)
+    fresh!(k.slow)
+    fresh!(k.signal)
+    k.n = 0
+    k.prevhlc = k.prevdm = k.cm = zero(T)
+    k.prevtrend = one(T)
+    return k
+end
+
+# ta_KVO.c: the first bar is the anchor (its high + low + close and range, the
+# trend starting up). From the next, the trend follows the sum, held on a tie;
+# the cumulative range restarts from the previous and current ranges on a
+# trend change (and on the seed bar) and grows by the range otherwise; the
+# volume force is `volume·|2·(dm/cm) − 1|·100·trend`, 0 where `cm` is 0. Both
+# averages and the trigger start at the seed bar's values, so KVO and the
+# trigger are 0 there.
+@inline function barstep!(k::KVOKernel{E,T}, h::T, l::T, c::T, v::T) where {E,T}
+    hlc = h + l + c
+    dm = h - l
+    n = k.n += 1
+    if n == 1
+        k.prevhlc, k.prevdm, k.prevtrend = hlc, dm, one(T)
+        return nothing
+    end
+    trend = hlc > k.prevhlc ? one(T) : hlc < k.prevhlc ? -one(T) : k.prevtrend
+    k.cm = n == 2 || trend != k.prevtrend ? k.prevdm + dm : k.cm + dm
+    cm = k.cm
+    vf = cm == 0 ? zero(T) : v * abs(2 * (dm / cm) - 1) * 100 * trend
+    kvo = step!(k.fast, vf)::T - step!(k.slow, vf)::T
+    sig = step!(k.signal, kvo)::T
+    k.prevhlc, k.prevdm, k.prevtrend = hlc, dm, trend
+    return n > k.lookback ? (kvo, sig) : nothing
+end
+
+"""
+    KVO(; high = :high, low = :low, close = :close, volume = :volume, fastperiod = 34,
+        slowperiod = 55, signalperiod = 13, unstable = 0, name = :kvo)
+
+TA-Lib's `KVO`, the Klinger Volume Oscillator, in `:kvo_kvo` and `:kvo_signal`.
+Each bar's volume is signed by the direction of `high + low + close` (the trend
+is held when the sum repeats) and weighted by `|2·(dm/cm) − 1|`, where `dm` is
+the bar's range and `cm` the cumulative range of the current trend run, which
+restarts on each trend change. That volume force times 100 is averaged by a
+`fastperiod` and a `slowperiod` EMA, and KVO is their difference; the signal is
+its `signalperiod` EMA. Klinger's 1997 form.
+
+All three EMAs start at the volume force of the bar after the first (TA-Lib's
+anchor), not at a simple average. The lookback is the longest period, plus
+`unstable`, EMA's unstable period, which TA-Lib's KVO inherits; it only delays
+the output. Under a level, KVO adds its own offset: as a small difference of
+two large averages it needs more bars than one of them.
+
+$PRICEBAR_DOC
+$DAILY_DOC
+$AUTO_DOC
+TA-Lib: `ta_codegen/input/kvo/kvo.yaml`, `kvo.md`.
+"""
+function KVO(; high::ColumnSpec = :high, low::ColumnSpec = :low, close::ColumnSpec = :close,
+    volume::ColumnSpec = :volume, fastperiod::Integer = 34, slowperiod::Integer = 55,
+    signalperiod::Integer = 13, unstable::UnstableArg = 0, name::Symbol = :kvo)
+    checkrange("KVO", "fastperiod", fastperiod, 2, 100_000)
+    checkrange("KVO", "slowperiod", slowperiod, 2, 100_000)
+    checkrange("KVO", "signalperiod", signalperiod, 2, 100_000)
+    s = KVOSpec(fastperiod, slowperiod, signalperiod, checkunstable(unstable))
+    return barindicator(s, outnames(nothing, name, (:kvo, :signal)), high, low, close,
+        volume)
+end

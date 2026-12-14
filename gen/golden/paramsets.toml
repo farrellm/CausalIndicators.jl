@@ -658,3 +658,56 @@ SQZMOM = [
     {optInFactorNarrow = 1.5},
     {optInFactorNormal = 2.5},
 ]
+
+# S13: TA-Lib 0.8.3's volatility, volume and swing-state additions, as S12's:
+# the sets the C tests' goldens use that the 252-bar set can show, an unstable
+# count where the function has one, and a level at short periods.
+ROGERSSATCHELL = [
+    {optInTimePeriod = 1, optInAnnualization = 1.0},
+    {optInTimePeriod = 10, optInAnnualization = 1.0},
+    {optInTimePeriod = 20, optInAnnualization = 1.0},
+    {optInTimePeriod = 252, optInAnnualization = 1.0},
+    {optInTimePeriod = 2, optInAnnualization = 365.0},
+]
+SI = [{optInLimitMove = 8.0}, {optInLimitMove = 0.37}]
+ASI = [{optInLimitMove = 8.0}, {optInLimitMove = 0.37}]
+RVIR = [
+    {optInTimePeriod = 1, optInStdDevPeriod = 10},
+    {optInTimePeriod = 2, optInStdDevPeriod = 2},
+    {optInTimePeriod = 30, optInStdDevPeriod = 30},
+    {optInTimePeriod = 3, optInStdDevPeriod = 3},
+    {optInTimePeriod = 5, optInStdDevPeriod = 5},
+    {unstable = 3},
+    {optInTimePeriod = 3, optInStdDevPeriod = 3, unstable = "auto4"},
+]
+CKSP = [
+    {optInTimePeriod = 10, optInMultiplier = 3.0, optInStopPeriod = 20},
+    {optInTimePeriod = 5, optInMultiplier = 2.0, optInStopPeriod = 3},
+    {optInTimePeriod = 22, optInMultiplier = 3.0, optInStopPeriod = 1},
+    {optInTimePeriod = 2, optInMultiplier = 0.0, optInStopPeriod = 1},
+    {optInTimePeriod = 10, optInMultiplier = 0.0, optInStopPeriod = 9},
+    {optInTimePeriod = 2, optInMultiplier = 1.5, optInStopPeriod = 2},
+    {optInTimePeriod = 40, optInMultiplier = 2.0, optInStopPeriod = 35},
+    {optInTimePeriod = 5, optInMultiplier = 2.0, optInStopPeriod = 9},
+    {unstable = 4},
+    {optInTimePeriod = 3, optInStopPeriod = 4, unstable = "auto4"},
+]
+EMV = [{optInTimePeriod = 1}, {optInTimePeriod = 5, optInVolumeDivisor = 1.0}]
+KVO = [
+    {optInFastPeriod = 2, optInSlowPeriod = 2, optInSignalPeriod = 2},
+    {optInFastPeriod = 10, optInSlowPeriod = 20, optInSignalPeriod = 5},
+    {optInFastPeriod = 55, optInSlowPeriod = 34, optInSignalPeriod = 13},
+    {optInFastPeriod = 5, optInSlowPeriod = 11, optInSignalPeriod = 3},
+    {optInFastPeriod = 10, optInSlowPeriod = 20, optInSignalPeriod = 5, unstable = 4},
+    {optInFastPeriod = 2, optInSlowPeriod = 3, optInSignalPeriod = 2, unstable = "auto4"},
+]
+ZIGZAG = [
+    {optInSensitivity = 10.0},
+    {optInSensitivity = 10.0, optInMinTrendLength = 15},
+    {optInMinTrendLength = 4},
+    {optInMinTrendLength = 8},
+    {optInSensitivity = 2.0},
+    {optInSensitivity = 2.0, optInMinTrendLength = 8},
+    {optInSensitivity = 0.0},
+    {optInSensitivity = 100.0},
+]

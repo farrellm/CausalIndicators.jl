@@ -13,8 +13,9 @@ price transforms), S2 (momentum I), S3 (directional movement and volatility),
 S4 (statistics and volume), S5 (the TA-Lib 0.8 additions), S6 (the Hilbert
 cycle family and MAMA) and S7 (the candlestick patterns). The pin is TA-Lib
 0.8.3, with Auto-Stabilization (S9′), and its additions are landing in stages:
-S11 (overlap and statistics, with the `:vidya` and `:alma` MA types) and S12
-(momentum and oscillators) are in.
+S11 (overlap and statistics, with the `:vidya` and `:alma` MA types), S12
+(momentum and oscillators) and S13 (volatility, volume and swing state) are
+in.
 
 ```julia
 using CausalFrames, CausalIndicators, Dates
@@ -136,6 +137,13 @@ default or constant assumes daily bars. One example is the Hilbert family's
 | `STC` | `STC(:x; fastperiod = 23, slowperiod = 50, cycleperiod = 10)` | `addsummarycolumns` |
 | `WAVETREND` | `WaveTrend(; channelperiod = 10, averageperiod = 21, signalperiod = 4)` (wt1, wt2) | `addsummarycolumns` |
 | `SQZMOM` | `SqueezeMomentum(; bbperiod = 20, nbdev = 2, kcperiod = 20, …)` (momentum, squeeze `Int` −1…3) | `addsummarycolumns` |
+| `ROGERSSATCHELL` | `RogersSatchell(; open, high, low, close, annualization = 252)` | `Bars(10)` |
+| `SI`, `ASI` | `SwingIndex(; open, high, low, close, limitmove = 3)`, `ASI(; …)` (running total) | `Bars(2)` (fixed); `addsummarycolumns` |
+| `RVIR` | `RVIR(; high, low, period = 14, stddevperiod = 10)` | `addsummarycolumns` |
+| `CKSP` | `ChandeKrollStop(; period = 10, multiplier = 1, stopperiod = 9)` (highstop, lowstop) | `addsummarycolumns` |
+| `EMV` | `EMV(; high, low, volume, period = 14, volumedivisor = 10000)` | `addsummarycolumns` |
+| `KVO` | `KVO(; high, low, close, volume, fastperiod = 34, slowperiod = 55, signalperiod = 13)` (kvo, signal) | `addsummarycolumns` |
+| `ZIGZAG` | `ZigZag(; high, low, sensitivity = 5, mintrendlength = 1)` (zigzag, trend `Int`, pivottime: the pivot bar's time) | `addsummarycolumns` |
 
 These TA-Lib functions are CausalFrames summarizers already, so this package
 only tests them and adds no constructor:

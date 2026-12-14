@@ -466,3 +466,117 @@ PercentB(column::ColumnSpec; nbdevup::Real = 2, nbdevdn::Real = 2,
     unstable::UnstableArg = 0, name::Symbol = :percentb) =
     bollingerstat("PercentB", :percentb, column, nbdevup, nbdevdn, matype, period,
         unstable, name)
+
+# ---------------------------------------------------------------------------
+# Rogers-Satchell volatility and RVIR (S13)
+
+# Rogers and Satchell's one-bar variance estimate (eq. 2), ROGERSSATCHELL's
+# hidden row term: `ln(H/C)·ln(H/O) + ln(L/C)·ln(L/O)`, two products added
+# unfused as ta_ROGERSSATCHELL.c adds them, and 0 for a bar with a price at or
+# below zero, which still counts toward the window.
+@inline function rogerssatchellterm(o, h, l, c)
+    z = zero(h / c)
+    o > 0 && h > 0 && l > 0 && c > 0 || return z
+    p1 = log(h / c) * log(h / o)
+    p2 = log(l / c) * log(l / o)
+    return p1 + p2
+end
+
+struct RogersSatchellTerm{O,H,L,C} <: Function end
+@inline (::RogersSatchellTerm{O,H,L,C})(r) where {O,H,L,C} =
+    lifted(rogerssatchellterm)(getproperty(r, O), getproperty(r, H), getproperty(r, L),
+        getproperty(r, C))
+
+# The root of the window's mean term, scaled by `√annualization` last, or 0
+# where the mean is not positive (ta_ROGERSSATCHELL.c).
+struct RogersSatchellFormula{S} end
+@inline (::RogersSatchellFormula{S})(m) where {S} = m > 0 ? S * sqrt(m) : zero(m)
+
+"""
+    RogersSatchell(; open = :open, high = :high, low = :low, close = :close,
+                   annualization = 252) -> Summarizer
+
+TA-Lib's `ROGERSSATCHELL`, Rogers and Satchell's range-based volatility, in
+`:rogerssatchell`. Each bar's term `ln(H/C)·ln(H/O) + ln(L/C)·ln(L/O)` is an
+estimate of that bar's variance that is unbiased whatever the drift. The output
+is `√annualization · √mean` of the window's terms, in log-return units (not
+percent), or 0 where the mean is not positive, which only a bar whose high or
+low lies strictly inside its open and close can cause. A bar with a price at or
+below zero contributes 0 and still counts. `annualization = 1` gives the
+per-bar figure. Overnight gaps are invisible to it: no term reads the previous
+close.
+
+It is a dependent over CausalFrames' `Mean` of the row term
+`:rogerssatchell_term` (Group tier). TA-Lib's `ROGERSSATCHELL(period = p)` is
+`RogersSatchell()` under `Bars(p)`, its lookback `p − 1` the partial-window
+rule. A window of flat bars gives exactly 0: CausalFrames' compensated sums
+leave no residue once a term has left, where ta_ROGERSSATCHELL.c rebuilds its
+running sum to the same end. Two `RogersSatchell`s over different columns
+cannot share a call, since their terms share the name.
+
+$DAILY_DOC
+TA-Lib: `ta_codegen/input/rogerssatchell/rogerssatchell.yaml`, `rogerssatchell.md`.
+"""
+struct RogersSatchell{S} <: GroupSummarizer end
+function RogersSatchell(; open::ColumnSpec = :open, high::ColumnSpec = :high,
+    low::ColumnSpec = :low, close::ColumnSpec = :close, annualization::Real = 252)
+    checkrange("RogersSatchell", "annualization", annualization, 0, Inf)
+    O, H, L, C = colname(open), colname(high), colname(low), colname(close)
+    return withterms(RogersSatchell{sqrt(Float64(annualization))}(), open, high, low,
+        close, :rogerssatchell_term => RogersSatchellTerm{O,H,L,C}())
+end
+
+CausalFrames.dependencies(::RogersSatchell) = (Mean(:rogerssatchell_term),)
+CausalFrames.emptyvalue(::RogersSatchell) = (; rogerssatchell = missing)
+CausalFrames.fresh(::RogersSatchell{S}, ::NamedTuple) where {S} =
+    derivedvalue(:rogerssatchell, (:rogerssatchell_term_mean,),
+        lifted(RogersSatchellFormula{S}()))
+
+struct RVIRSpec
+    rvi::RVISpec
+end
+
+mutable struct RVIRKernel{K}
+    const high::K
+    const low::K
+end
+
+barkernel(s::RVIRSpec, ::Type{T}) where {T} =
+    RVIRKernel(barkernel(s.rvi, T), barkernel(s.rvi, T))
+CausalFrames.fresh!(k::RVIRKernel) = (fresh!(k.high); fresh!(k.low); k)
+
+# ta_RVIR.c: RVI over the highs and over the lows at the same parameters, which
+# warm on the same bar, averaged; each leg has resolved its own 50 already.
+@inline function barstep!(k::RVIRKernel, h::T, l::T) where {T}
+    a = barstep!(k.high, h)
+    b = barstep!(k.low, l)
+    a === nothing && return nothing
+    b === nothing && return nothing
+    return (T(0.5) * (a[1] + b[1]),)
+end
+
+"""
+    RVIR(; high = :high, low = :low, period = 14, stddevperiod = 10, unstable = 0,
+         name = :rvir)
+
+TA-Lib's `RVIR`, Dorsey's 1995 refined relative volatility index, in `:rvir`:
+the mean of [`RVI`](@ref) over the highs and RVI over the lows, both at
+`period` and `stddevperiod`, in [0, 100]. The lookback is
+`stddevperiod − 1 + period − 1`, plus `unstable`, RVI's unstable period, which
+TA-Lib's RVIR inherits.
+
+$PRICEBAR_DOC
+
+$DAILY_DOC
+$AUTO_DOC
+$AUTO_FLAT_DOC
+TA-Lib: `ta_codegen/input/rvir/rvir.yaml`, `rvir.md`.
+"""
+function RVIR(; high::ColumnSpec = :high, low::ColumnSpec = :low, period::Integer = 14,
+    stddevperiod::Integer = 10, unstable::UnstableArg = 0, name::Symbol = :rvir)
+    checkrange("RVIR", "period", period, 1, 100_000)
+    checkrange("RVIR", "stddevperiod", stddevperiod, 2, 100_000)
+    unstable = checkunstable(unstable)
+    return barindicator(RVIRSpec(RVISpec(period, stddevperiod, unstable)), (name,), high,
+        low)
+end
